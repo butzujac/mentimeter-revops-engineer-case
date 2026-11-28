@@ -20,6 +20,8 @@ const SALESFORCE_BOT = 'U04SFBOT00';
 const APP_URL = process.env.APP_URL ?? 'http://localhost:3000';
 /** Credit control: told when a card payment fails (Tom, voices.md). */
 const CREDIT_CONTROL_EMAIL = 'tom.becker@mentimeter.example';
+/** Billing: escalated to when a PO is still missing after the start date. */
+const BILLING_EMAIL = 'maja.ek@mentimeter.example';
 
 export type Notice =
   | { kind: 'received' }
@@ -29,7 +31,8 @@ export type Notice =
   | { kind: 'po_invoiced' }
   | { kind: 'approval_dropped'; reason: string }
   | { kind: 'failed'; error: string }
-  | { kind: 'payment_failed'; error: string };
+  | { kind: 'payment_failed'; error: string }
+  | { kind: 'po_reminder'; count: number; deadline: string; daysLeft: number };
 
 /** Posts one message. Returns the outcome instead of throwing. */
 export async function postSafely(
@@ -100,6 +103,7 @@ function compose(
   owner: string,
   csm: string | null,
   creditControl: string,
+  billing: string,
 ): [string, string, boolean][] {
   const e = deal.evaluation;
   const start = e?.plan.find((s) => s.type === 'create-subscription');
@@ -204,6 +208,34 @@ function compose(
           false,
         ],
       ];
+    case 'po_reminder': {
+      const status =
+        deal.approval?.decision === 'onboard'
+          ? 'The customer is onboarding but not billed.'
+          : deal.approval?.decision === 'stall'
+            ? 'Onboarding is on hold.'
+            : 'Finance has not decided on onboarding yet.';
+      if (notice.daysLeft < 0) {
+        return [
+          [
+            FINANCE,
+            `🚨 PO reminder #${notice.count}: ${link(deal)} started ${formatDate(notice.deadline)} (${-notice.daysLeft} days ago) and still has no PO, so it isn't invoiced. ${status} ${owner} please get the PO${contact} today. ${billing} escalated to you.`,
+            false,
+          ],
+        ];
+      }
+      const when =
+        notice.daysLeft === 0
+          ? 'today'
+          : `in ${notice.daysLeft} day${notice.daysLeft === 1 ? '' : 's'}`;
+      return [
+        [
+          FINANCE,
+          `⏰ PO reminder #${notice.count}: ${link(deal)} starts ${formatDate(notice.deadline)} (${when}) and has no PO, so the invoice can't go out. ${status} ${owner} please get the PO${contact} and add it in Salesforce.`,
+          false,
+        ],
+      ];
+    }
     case 'payment_failed':
       return [
         [
@@ -232,7 +264,8 @@ export async function notify(opportunityId: string, notice: Notice): Promise<Sla
   // No named CSM: no mention, finance decides (D14).
   const csm = await mention(e?.csmEmail ?? null);
   const creditControl = (await mention(CREDIT_CONTROL_EMAIL)) ?? 'Credit control:';
-  const messages = compose(deal, notice, owner, csm, creditControl);
+  const billing = (await mention(BILLING_EMAIL)) ?? 'Billing:';
+  const messages = compose(deal, notice, owner, csm, creditControl, billing);
   let threadTs = messages.some(([, , inThread]) => inThread) ? await findThread(deal) : null;
   const log: SlackLogEntry[] = [];
   for (const [channel, text, inThread] of messages) {

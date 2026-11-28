@@ -5,6 +5,7 @@ import { Status } from '@/components/data/status';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { formatDate, formatDateTime, formatMoney } from '@/lib/format';
+import type { ReminderPlan } from '@/lib/handoff/reminders';
 import type { Check, Evaluation, PlanStep } from '@/lib/handoff/rules';
 import type { DealRecord } from '@/lib/handoff/store';
 import { recheck } from './actions';
@@ -212,7 +213,27 @@ function SlackBlock({ deal }: { deal: DealRecord }) {
   );
 }
 
-export function DealCard({ deal, actions }: { deal: DealRecord; actions?: ReactNode }) {
+function refsLine(deal: DealRecord): string | null {
+  const r = deal.refs;
+  const parts = [
+    r.workspaceId && `Workspace ${r.workspaceId}`,
+    r.subscriptionId && `Subscription ${r.subscriptionId}`,
+    r.kleerCustomerNumber && `Kleer customer ${r.kleerCustomerNumber}`,
+    r.invoiceNumber && `Invoice ${r.invoiceNumber}`,
+    r.stripeSubscriptionId && `Stripe ${r.stripeSubscriptionId}`,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+export function DealCard({
+  deal,
+  actions,
+  reminder,
+}: {
+  deal: DealRecord;
+  actions?: ReactNode;
+  reminder?: ReminderPlan | null;
+}) {
   const e = deal.evaluation;
   const invoice = e?.plan.find(
     (s): s is Extract<PlanStep, { type: 'kleer-invoice' }> => s.type === 'kleer-invoice',
@@ -221,24 +242,26 @@ export function DealCard({ deal, actions }: { deal: DealRecord; actions?: ReactN
   const passing = e?.checks.filter((c) => c.status !== 'fail') ?? [];
   const showPlan =
     e && (e.verdict === 'ready' || e.verdict === 'po_missing') && deal.state !== 'done';
+  const links = refsLine(deal);
+  const slackFailed = deal.slack.log.filter((m) => !m.ok).length;
   return (
     <Card size="sm">
       <CardHeader>
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <Link href={`/deals/${deal.opportunityId}`} className="font-medium hover:underline">
               {deal.name}
             </Link>
             <div className="text-muted-foreground text-xs">
-              {deal.accountName} · {e?.ownerName ?? 'Unknown owner'}
+              {e?.ownerName ?? 'Unknown owner'}
               {e?.billingSystem ? ` · ${e.billingSystem}` : ''}
               {e?.firstPayment
-                ? ` · first ${e.billingSystem === 'Stripe' ? 'charge' : 'invoice'} ${formatMoney(e.firstPayment.amount, e.firstPayment.currency)}`
+                ? ` · ${e.billingSystem === 'Stripe' ? 'charge' : 'invoice'} ${formatMoney(e.firstPayment.amount, e.firstPayment.currency)}`
                 : ''}
               {e?.arr ? ` · ARR ${formatMoney(e.arr.amount, e.arr.currency)}` : ''}
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {actions}
             <form action={recheck}>
               <input type="hidden" name="opportunityId" value={deal.opportunityId} />
@@ -249,7 +272,7 @@ export function DealCard({ deal, actions }: { deal: DealRecord; actions?: ReactN
           </div>
         </div>
       </CardHeader>
-      <CardContent className="flex flex-col gap-3">
+      <CardContent className="flex flex-col gap-2">
         {deal.attention ? (
           <div className="flex gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
@@ -258,43 +281,74 @@ export function DealCard({ deal, actions }: { deal: DealRecord; actions?: ReactN
         ) : null}
         <ApprovalBlock deal={deal} />
         {e && !deal.approval ? <p className="text-sm">{e.headline}</p> : null}
-        {e && failing.length > 0 ? (
+        {e && failing.length > 0 && deal.state === 'blocked' ? (
           <ul className="flex flex-col gap-2">
             {failing.map((c) => (
               <CheckRow key={c.id} check={c} evaluation={e} />
             ))}
           </ul>
         ) : null}
-        <StepsBlock deal={deal} />
-        {showPlan && invoice && !deal.refs.invoiceNumber ? <InvoicePreview step={invoice} /> : null}
-        {showPlan ? (
-          <details className="text-sm">
-            <summary className="cursor-pointer text-muted-foreground text-xs">
-              What approving does ({e.plan.length} steps)
-            </summary>
-            <ol className="list-decimal pt-2 pl-5 text-sm">
-              {e.plan.map((s) => (
-                <li key={s.key}>{s.summary}</li>
-              ))}
-            </ol>
-          </details>
+        {links ? <p className="text-muted-foreground text-xs">{links}</p> : null}
+        {reminder ? (
+          <p className="text-xs">
+            <span className="font-medium">PO reminders:</span> {deal.reminders.count} sent
+            {deal.reminders.lastDate ? `, last ${formatDate(deal.reminders.lastDate)}` : ''} · next{' '}
+            {reminder.due ? 'due now' : formatDate(reminder.nextDate)} · contract starts{' '}
+            {formatDate(reminder.deadline)}
+            {reminder.daysLeft < 0 ? (
+              <span className="text-red-600"> ({-reminder.daysLeft} days ago, escalated)</span>
+            ) : null}
+          </p>
         ) : null}
-        {e && passing.length > 0 ? (
-          <details>
-            <summary className="flex cursor-pointer items-center gap-1 text-muted-foreground text-xs">
-              <CircleAlert className="size-3" />
-              {passing.length} checks passed
-              {passing.some((c) => c.status === 'warn') ? ', with warnings' : ''}
-            </summary>
-            <ul className="flex flex-col gap-2 pt-2">
-              {passing.map((c) => (
-                <CheckRow key={c.id} check={c} evaluation={e} />
-              ))}
-            </ul>
-          </details>
-        ) : null}
-        <SlackBlock deal={deal} />
-        <History deal={deal} />
+        <details className="group">
+          <summary className="cursor-pointer text-muted-foreground text-xs">
+            Details: {invoice && showPlan && !deal.refs.invoiceNumber ? 'invoice preview, ' : ''}
+            {showPlan ? 'plan, ' : ''}
+            {e ? `${e.checks.length} checks, ` : ''}
+            {deal.slack.log.length} Slack message{deal.slack.log.length === 1 ? '' : 's'}
+            {slackFailed > 0 ? <span className="text-red-600"> ({slackFailed} failed)</span> : null}
+            , history
+          </summary>
+          <div className="flex flex-col gap-3 pt-3">
+            {e && failing.length > 0 && deal.state !== 'blocked' ? (
+              <ul className="flex flex-col gap-2">
+                {failing.map((c) => (
+                  <CheckRow key={c.id} check={c} evaluation={e} />
+                ))}
+              </ul>
+            ) : null}
+            <StepsBlock deal={deal} />
+            {showPlan && invoice && !deal.refs.invoiceNumber ? (
+              <InvoicePreview step={invoice} />
+            ) : null}
+            {showPlan ? (
+              <div className="text-sm">
+                <div className="pb-1 font-medium text-xs">What approving does</div>
+                <ol className="list-decimal pl-5">
+                  {e.plan.map((s) => (
+                    <li key={s.key}>{s.summary}</li>
+                  ))}
+                </ol>
+              </div>
+            ) : null}
+            {e && passing.length > 0 ? (
+              <div>
+                <div className="flex items-center gap-1 pb-1 font-medium text-xs">
+                  <CircleAlert className="size-3" />
+                  {passing.length} checks passed
+                  {passing.some((c) => c.status === 'warn') ? ', with warnings' : ''}
+                </div>
+                <ul className="flex flex-col gap-2">
+                  {passing.map((c) => (
+                    <CheckRow key={c.id} check={c} evaluation={e} />
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            <SlackBlock deal={deal} />
+            <History deal={deal} />
+          </div>
+        </details>
       </CardContent>
     </Card>
   );

@@ -4,12 +4,17 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { type ActionResult, approveDeal, decideOnPo } from '@/lib/handoff/execute';
 import { recheckAll, recheckDeal } from '@/lib/handoff/ingest';
+import { runReminders } from '@/lib/handoff/reminders';
 import { readHandoff } from '@/lib/handoff/store';
 
-function done(result: ActionResult, name?: string): never {
+/** Back to the section the user was on, with what happened. */
+function done(formData: FormData, result: ActionResult, name?: string): never {
   revalidatePath('/', 'layout');
   const text = name ? `${name}: ${result.message}` : result.message;
-  redirect(`/your-app?${new URLSearchParams({ [result.ok ? 'ok' : 'error']: text })}`);
+  const view = String(formData.get('view') ?? '');
+  const params = new URLSearchParams({ [result.ok ? 'ok' : 'error']: text });
+  if (view) params.set('view', view);
+  redirect(`/your-app?${params}`);
 }
 
 const nameOf = (id: string) => readHandoff().deals[id]?.name ?? id;
@@ -28,15 +33,15 @@ export async function recheckEverything() {
 
 export async function approve(formData: FormData) {
   const id = String(formData.get('opportunityId') ?? '');
-  done(await approveDeal(id), nameOf(id));
+  done(formData, await approveDeal(id), nameOf(id));
 }
 
-export async function approveAllReady() {
+export async function approveAllReady(formData: FormData) {
   const ready = Object.values(readHandoff().deals).filter((d) => d.state === 'ready');
   const results = [];
   for (const deal of ready) results.push(await approveDeal(deal.opportunityId));
   const failed = results.filter((r) => !r.ok).length;
-  done({
+  done(formData, {
     ok: failed === 0,
     message: `Approved ${results.length - failed} of ${results.length} deals${failed ? `; ${failed} need a look` : ''}`,
   });
@@ -46,5 +51,20 @@ export async function decidePo(formData: FormData) {
   const id = String(formData.get('opportunityId') ?? '');
   const decision = formData.get('decision') === 'onboard' ? 'onboard' : 'stall';
   const reason = String(formData.get('reason') ?? '');
-  done(await decideOnPo(id, decision, reason), nameOf(id));
+  done(formData, await decideOnPo(id, decision, reason), nameOf(id));
+}
+
+export async function sendReminders(formData: FormData) {
+  const { sent, notDue, plans } = await runReminders();
+  const next = plans
+    .filter((p) => !p.due)
+    .map((p) => `${p.name} on ${p.nextDate}`)
+    .join(', ');
+  done(formData, {
+    ok: true,
+    message:
+      plans.length === 0
+        ? 'No deals are waiting for a PO'
+        : `Sent ${sent} PO reminder${sent === 1 ? '' : 's'} to #finance-billing${notDue ? `; ${notDue} not due yet (${next})` : ''}`,
+  });
 }

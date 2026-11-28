@@ -1,7 +1,18 @@
+import {
+  Ban,
+  CheckCheck,
+  CheckCircle2,
+  FileWarning,
+  Hourglass,
+  ShieldAlert,
+  ShieldCheck,
+  Undo2,
+} from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import type { ComponentType, ReactNode } from 'react';
 import { Status } from '@/components/data/status';
-import { EmptyState, Page, PageHeader, Section } from '@/components/shell/page';
+import { EmptyState, Page, PageHeader } from '@/components/shell/page';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -13,12 +24,68 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { formatDate, formatMoney } from '@/lib/format';
-import { loadHistory } from '@/lib/handoff/history';
+import { type HistoryDeal, loadHistory } from '@/lib/handoff/history';
+import { checkIntegrity, type IntegrityReport } from '@/lib/handoff/integrity';
+import { reminderPlan } from '@/lib/handoff/reminders';
 import { type DealRecord, readHandoff } from '@/lib/handoff/store';
-import { approve, approveAllReady, decidePo, recheckEverything } from './actions';
+import { cn } from '@/lib/utils';
+import { approve, approveAllReady, decidePo, recheckEverything, sendReminders } from './actions';
 import { DealCard } from './deal-card';
 
 export const metadata: Metadata = { title: 'Hand-off' };
+
+type View = 'ready' | 'po' | 'waiting' | 'blocked' | 'done' | 'withdrawn';
+
+const VIEWS: {
+  id: View;
+  label: string;
+  hint: string;
+  icon: ComponentType<{ className?: string }>;
+  states: DealRecord['state'][];
+}[] = [
+  {
+    id: 'ready',
+    label: 'Ready to approve',
+    hint: 'Every check passes. Approving sets up the customer and sends the invoice, or charges the card, exactly as listed. Approving twice never bills twice.',
+    icon: CheckCircle2,
+    states: ['ready', 'failed'],
+  },
+  {
+    id: 'po',
+    label: 'Missing PO',
+    hint: 'The only block finance can override. The invoice is prepared and held. Stall onboarding, or start it on time if that matters more for the customer. Either way the invoice goes out by itself, once, when the PO arrives.',
+    icon: FileWarning,
+    states: ['po_missing'],
+  },
+  {
+    id: 'waiting',
+    label: 'Approved, waiting on PO',
+    hint: 'Finance has decided. The invoice is created and sent automatically when the PO is on the deal. Reminders go to #finance-billing every other day, daily in the last week, escalated after the start date.',
+    icon: Hourglass,
+    states: ['approved_waiting_po'],
+  },
+  {
+    id: 'blocked',
+    label: 'Blocked',
+    hint: 'Wrong or missing data in Salesforce. Each block says who can fix it. The deal is checked again as soon as Salesforce sends the change.',
+    icon: Ban,
+    states: ['blocked', 'unknown'],
+  },
+  {
+    id: 'done',
+    label: 'Done',
+    hint: 'Set up and billed, by this app or before it. Older deals are checked against their invoice, with payment status.',
+    icon: CheckCheck,
+    states: ['done'],
+  },
+  {
+    id: 'withdrawn',
+    label: 'Withdrawn',
+    hint: 'Moved out of Closed Won after Salesforce sent it. Nothing is set up.',
+    icon: Undo2,
+    states: ['withdrawn'],
+  },
+];
 
 function byFirstEvent(a: DealRecord, b: DealRecord) {
   return (a.events[0]?.replayId ?? 1e9) - (b.events[0]?.replayId ?? 1e9);
@@ -33,6 +100,8 @@ const PAYMENT_TONE = {
   unknown: 'muted',
 } as const;
 
+const ViewInput = ({ view }: { view: View }) => <input type="hidden" name="view" value={view} />;
+
 function ApproveButton({ deal }: { deal: DealRecord }) {
   const card = deal.evaluation?.billingSystem === 'Stripe';
   const label =
@@ -43,6 +112,7 @@ function ApproveButton({ deal }: { deal: DealRecord }) {
         : 'Approve and send invoice';
   return (
     <form action={approve}>
+      <ViewInput view="ready" />
       <input type="hidden" name="opportunityId" value={deal.opportunityId} />
       <Button size="sm" type="submit">
         {label}
@@ -54,12 +124,13 @@ function ApproveButton({ deal }: { deal: DealRecord }) {
 function PoDecision({ deal }: { deal: DealRecord }) {
   return (
     <form action={decidePo} className="flex flex-wrap items-center gap-2">
+      <ViewInput view="waiting" />
       <input type="hidden" name="opportunityId" value={deal.opportunityId} />
       <Input
         name="reason"
         required
         placeholder="Reason (required)"
-        className="h-8 w-56"
+        className="h-8 w-48"
         aria-label="Reason for the decision"
       />
       <Button size="sm" variant="outline" type="submit" name="decision" value="stall">
@@ -72,20 +143,143 @@ function PoDecision({ deal }: { deal: DealRecord }) {
   );
 }
 
+function RemindersButton({ view, count }: { view: View; count: number }) {
+  return (
+    <form action={sendReminders}>
+      <ViewInput view={view} />
+      <Button size="sm" variant="outline" type="submit" disabled={count === 0}>
+        Run PO reminders
+      </Button>
+    </form>
+  );
+}
+
+function Integrity({ report }: { report: IntegrityReport }) {
+  const clean = report.duplicates.length === 0;
+  const Icon = clean ? ShieldCheck : ShieldAlert;
+  return (
+    <div
+      className={cn(
+        'flex gap-2 rounded-lg border p-3 text-sm',
+        clean ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-red-500/40 bg-red-500/10',
+      )}
+    >
+      <Icon className={cn('mt-0.5 size-4 shrink-0', clean ? 'text-emerald-600' : 'text-red-600')} />
+      <div>
+        <span className="font-medium">
+          Duplicate check: {clean ? 'none found' : `${report.duplicates.length} found`}
+        </span>
+        <span className="text-muted-foreground">
+          {' '}
+          · read from the systems: {report.invoices} invoices in Kleer, {report.cardSubscriptions}{' '}
+          card subscriptions in Stripe, {report.subscriptions} new subscriptions in the admin app,{' '}
+          {report.slackMessages} Slack messages
+        </span>
+        {report.duplicates.map((d) => (
+          <div key={d} className="text-red-700">
+            {d}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function HistoryTable({ history }: { history: HistoryDeal[] }) {
+  return (
+    <div className="overflow-x-auto rounded-lg border">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Set up before this app</TableHead>
+            <TableHead>Subscription</TableHead>
+            <TableHead>Invoice</TableHead>
+            <TableHead>Payment</TableHead>
+            <TableHead>Checked against the deal</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {history.map((h) => (
+            <TableRow key={h.opportunity.Id} className="align-top">
+              <TableCell>
+                <Link href={`/deals/${h.opportunity.Id}`} className="text-sm hover:underline">
+                  {h.opportunity.Name}
+                </Link>
+              </TableCell>
+              <TableCell className="text-sm">{h.subscriptionId}</TableCell>
+              <TableCell className="text-sm">
+                {h.invoice ? (
+                  <>
+                    {h.invoice.invoiceNumber} ·{' '}
+                    {formatMoney(h.invoice.totalAmount, h.invoice.currency)}
+                    <div className="text-muted-foreground text-xs">
+                      due {formatDate(h.invoice.dueDate)}
+                    </div>
+                    {h.credited.map((c) => (
+                      <div key={c.invoiceNumber} className="text-muted-foreground text-xs">
+                        {c.type === 'credit_note'
+                          ? `Credit note ${c.invoiceNumber}`
+                          : `Replaces ${c.invoiceNumber} (credited)`}
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  'None'
+                )}
+              </TableCell>
+              <TableCell>
+                <Status value={h.payment} tone={PAYMENT_TONE[h.payment]} />
+              </TableCell>
+              <TableCell className="text-sm">
+                {h.problems.length === 0 ? (
+                  <span className="text-muted-foreground">Matches</span>
+                ) : (
+                  h.problems.map((p) => <div key={p}>{p}</div>)
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
 export default async function HandoffPage(props: PageProps<'/your-app'>) {
-  const { ok, error } = await props.searchParams;
-  const handoff = readHandoff();
-  const deals = Object.values(handoff.deals).sort(byFirstEvent);
-  const inState = (...states: DealRecord['state'][]) =>
-    deals.filter((d) => states.includes(d.state));
-  const ready = inState('ready', 'failed');
-  const poMissing = inState('po_missing');
-  const waitingPo = inState('approved_waiting_po');
-  const blocked = inState('blocked', 'unknown');
-  const done = inState('done');
-  const withdrawn = inState('withdrawn');
-  const approvable = ready.filter((d) => d.state === 'ready').length;
-  const history = await loadHistory(new Set(deals.map((d) => d.opportunityId)));
+  const params = await props.searchParams;
+  const ok = typeof params.ok === 'string' ? params.ok : null;
+  const error = typeof params.error === 'string' ? params.error : null;
+  const deals = Object.values(readHandoff().deals).sort(byFirstEvent);
+  const [history, integrity] = await Promise.all([
+    loadHistory(new Set(deals.map((d) => d.opportunityId))),
+    checkIntegrity(deals),
+  ]);
+  const inView = (id: View) =>
+    deals.filter((d) => VIEWS.find((v) => v.id === id)?.states.includes(d.state));
+  const count = (id: View) => inView(id).length + (id === 'done' ? history.length : 0);
+  const requested = VIEWS.find((v) => v.id === params.view)?.id;
+  const view: View =
+    requested ??
+    (['ready', 'po', 'waiting', 'blocked', 'done'] as View[]).find((v) => count(v) > 0) ??
+    'ready';
+  const current = VIEWS.find((v) => v.id === view) ?? VIEWS[0];
+  const shown = inView(view);
+  const reminders = deals.map((d) => reminderPlan(d)).filter((p) => p !== null);
+  const approvable = shown.filter((d) => d.state === 'ready').length;
+
+  let actions: ReactNode = null;
+  if (view === 'ready') {
+    actions = (
+      <form action={approveAllReady}>
+        <ViewInput view="done" />
+        <Button size="sm" type="submit" disabled={approvable === 0}>
+          Approve all {approvable}
+        </Button>
+      </form>
+    );
+  } else if (view === 'po' || view === 'waiting') {
+    actions = <RemindersButton view={view} count={reminders.length} />;
+  }
 
   return (
     <Page>
@@ -94,18 +288,23 @@ export default async function HandoffPage(props: PageProps<'/your-app'>) {
         description="Every won deal is checked against finance's billing rules as soon as Salesforce sends it. Finance approves what's ready; anything wrong goes back to whoever can fix it in Salesforce."
         actions={
           <form action={recheckEverything}>
-            <Button variant="outline" type="submit" disabled={deals.length === 0}>
+            <Button variant="outline" size="sm" type="submit" disabled={deals.length === 0}>
               Re-check all from Salesforce
             </Button>
           </form>
         }
       />
 
+      {deals.length > 0 ? <Integrity report={integrity} /> : null}
+
       {ok || error ? (
         <div
-          className={`rounded-md border p-3 text-sm ${error ? 'border-red-500/40 bg-red-500/10' : 'border-emerald-500/40 bg-emerald-500/10'}`}
+          className={cn(
+            'rounded-md border p-3 text-sm',
+            error ? 'border-red-500/40 bg-red-500/10' : 'border-emerald-500/40 bg-emerald-500/10',
+          )}
         >
-          {String(error ?? ok)}
+          {error ?? ok}
         </div>
       ) : null}
 
@@ -119,133 +318,64 @@ export default async function HandoffPage(props: PageProps<'/your-app'>) {
         </EmptyState>
       ) : null}
 
-      <Section
-        title="Ready to approve"
-        count={ready.length}
-        actions={
-          <form action={approveAllReady}>
-            <Button size="sm" type="submit" disabled={approvable === 0}>
-              Approve all {approvable}
-            </Button>
-          </form>
-        }
-      >
-        <p className="text-muted-foreground text-sm">
-          Every check passes. Approving creates the subscription and sends the invoice, or charges
-          the card, exactly as listed. Approving twice never bills twice.
-        </p>
-        {ready.length === 0 ? <EmptyState>Nothing waiting for approval.</EmptyState> : null}
-        {ready.map((deal) => (
-          <DealCard key={deal.opportunityId} deal={deal} actions={<ApproveButton deal={deal} />} />
-        ))}
-      </Section>
+      <div className="grid items-start gap-6 md:grid-cols-[13rem_minmax(0,1fr)]">
+        <nav className="flex flex-row flex-wrap gap-1 md:sticky md:top-4 md:flex-col">
+          {VIEWS.map((v) => {
+            const n = count(v.id);
+            const active = v.id === view;
+            return (
+              <Link
+                key={v.id}
+                href={`/your-app?view=${v.id}`}
+                className={cn(
+                  'flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors',
+                  active ? 'bg-primary text-primary-foreground' : 'hover:bg-muted',
+                  n === 0 && !active && 'text-muted-foreground',
+                )}
+              >
+                <v.icon className="size-4 shrink-0" />
+                <span className="flex-1">{v.label}</span>
+                <span
+                  className={cn(
+                    'rounded-full px-2 text-xs tabular-nums',
+                    active ? 'bg-primary-foreground/20' : 'border',
+                  )}
+                >
+                  {n}
+                </span>
+              </Link>
+            );
+          })}
+        </nav>
 
-      <Section title="Missing PO: finance decides" count={poMissing.length}>
-        <p className="text-muted-foreground text-sm">
-          The only block finance can override. The invoice is ready and held until the PO is on the
-          deal. Stall onboarding, or start it on time if that matters more for the customer. Either
-          way the invoice goes out by itself, once, when the PO arrives.
-        </p>
-        {poMissing.length === 0 ? (
-          <EmptyState>No deals waiting on a PO decision.</EmptyState>
-        ) : null}
-        {poMissing.map((deal) => (
-          <DealCard key={deal.opportunityId} deal={deal} actions={<PoDecision deal={deal} />} />
-        ))}
-      </Section>
-
-      <Section title="Approved, waiting on PO" count={waitingPo.length}>
-        {waitingPo.length === 0 ? (
-          <EmptyState>
-            Deals finance has decided on land here. Their invoice goes out when the PO arrives.
-          </EmptyState>
-        ) : null}
-        {waitingPo.map((deal) => (
-          <DealCard key={deal.opportunityId} deal={deal} />
-        ))}
-      </Section>
-
-      <Section title="Blocked: fix in Salesforce" count={blocked.length}>
-        <p className="text-muted-foreground text-sm">
-          Wrong or missing data. Each block says who can fix it. The deal is checked again as soon
-          as Salesforce sends the change.
-        </p>
-        {blocked.map((deal) => (
-          <DealCard key={deal.opportunityId} deal={deal} />
-        ))}
-      </Section>
-
-      <Section title="Done" count={done.length + history.length}>
-        {done.map((deal) => (
-          <DealCard key={deal.opportunityId} deal={deal} />
-        ))}
-        <div className="rounded-lg border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Set up before this app</TableHead>
-                <TableHead>Subscription</TableHead>
-                <TableHead>Invoice</TableHead>
-                <TableHead>Payment</TableHead>
-                <TableHead>Checked against the deal</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {history.map((h) => (
-                <TableRow key={h.opportunity.Id} className="align-top">
-                  <TableCell>
-                    <Link href={`/deals/${h.opportunity.Id}`} className="text-sm hover:underline">
-                      {h.opportunity.Name}
-                    </Link>
-                  </TableCell>
-                  <TableCell className="text-sm">{h.subscriptionId}</TableCell>
-                  <TableCell className="text-sm">
-                    {h.invoice ? (
-                      <>
-                        {h.invoice.invoiceNumber} ·{' '}
-                        {formatMoney(h.invoice.totalAmount, h.invoice.currency)}
-                        <div className="text-muted-foreground text-xs">
-                          due {formatDate(h.invoice.dueDate)}
-                        </div>
-                        {h.credited.map((c) => (
-                          <div key={c.invoiceNumber} className="text-muted-foreground text-xs">
-                            {c.type === 'credit_note'
-                              ? `Credit note ${c.invoiceNumber}`
-                              : `Replaces ${c.invoiceNumber} (credited)`}
-                          </div>
-                        ))}
-                      </>
-                    ) : (
-                      'None'
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <Status value={h.payment} tone={PAYMENT_TONE[h.payment]} />
-                  </TableCell>
-                  <TableCell className="text-sm">
-                    {h.problems.length === 0 ? (
-                      <span className="text-muted-foreground">Matches</span>
-                    ) : (
-                      h.problems.map((p) => <div key={p}>{p}</div>)
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      </Section>
-
-      {withdrawn.length > 0 ? (
-        <Section title="Withdrawn" count={withdrawn.length}>
-          <p className="text-muted-foreground text-sm">
-            Moved out of Closed Won after the event arrived. Nothing is set up.
-          </p>
-          {withdrawn.map((deal) => (
-            <DealCard key={deal.opportunityId} deal={deal} />
+        <section className="flex min-w-0 flex-col gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-medium text-base">{current.label}</h2>
+              <p className="max-w-2xl text-muted-foreground text-sm">{current.hint}</p>
+            </div>
+            {actions}
+          </div>
+          {shown.length === 0 && !(view === 'done' && history.length > 0) ? (
+            <EmptyState>Nothing here right now.</EmptyState>
+          ) : null}
+          {shown.map((deal) => (
+            <DealCard
+              key={deal.opportunityId}
+              deal={deal}
+              reminder={reminderPlan(deal)}
+              actions={
+                deal.state === 'ready' || deal.state === 'failed' ? (
+                  <ApproveButton deal={deal} />
+                ) : deal.state === 'po_missing' ? (
+                  <PoDecision deal={deal} />
+                ) : undefined
+              }
+            />
           ))}
-        </Section>
-      ) : null}
+          {view === 'done' && history.length > 0 ? <HistoryTable history={history} /> : null}
+        </section>
+      </div>
     </Page>
   );
 }

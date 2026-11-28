@@ -95,6 +95,8 @@ export interface DealRecord {
   /** Something finance must look at by hand, e.g. a failed card payment */
   attention: string | null;
   slack: { threadTs: string | null; log: SlackLogEntry[] };
+  /** PO reminders sent while the deal waits for its PO (D15, D20) */
+  reminders: { count: number; lastDate: string | null };
   firstSeenAt: string;
   lastCheckedAt: string;
   lastTrigger: string;
@@ -126,6 +128,7 @@ export function newDeal(opportunityId: string, name: string, at: string): DealRe
     refs: {},
     attention: null,
     slack: { threadTs: null, log: [] },
+    reminders: { count: 0, lastDate: null },
     firstSeenAt: at,
     lastCheckedAt: at,
     lastTrigger: '',
