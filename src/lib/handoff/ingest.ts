@@ -9,14 +9,10 @@
 import { now } from '@/lib/clock';
 import type { SalesforceEvent } from '@/lib/systems/types';
 import { loadContext } from './context';
-import { type DealContext, evaluate } from './rules';
-import {
-  type DealRecord,
-  type DealState,
-  type ReceivedEvent,
-  readHandoff,
-  updateHandoff,
-} from './store';
+import { followUp } from './execute';
+import type { DealContext } from './rules';
+import { type DealState, type ReceivedEvent, readHandoff, updateHandoff } from './store';
+import { applyContext, refreshDeal, type TrackResult } from './track';
 
 /** Fields the app writes back to Salesforce. Their echo events are ignored. */
 export const WRITE_BACK_FIELDS = new Set(['Subscription_ID__c', 'Invoice_Number__c']);
@@ -41,52 +37,6 @@ export interface IngestResult {
   outcome: IngestOutcome;
   opportunityId: string;
   state: DealState | null;
-}
-
-/** Records what the app now knows about a deal. Pure: no connector calls. */
-function applyContext(
-  deals: Record<string, DealRecord>,
-  opportunityId: string,
-  fallbackName: string,
-  context: DealContext | null,
-  trigger: string,
-  at: string,
-): DealRecord {
-  const evaluation = context ? evaluate(context) : null;
-  const state: DealState = evaluation?.verdict ?? 'unknown';
-  const deal: DealRecord = deals[opportunityId] ?? {
-    opportunityId,
-    name: fallbackName,
-    accountId: null,
-    accountName: null,
-    stage: null,
-    state,
-    evaluation: null,
-    firstSeenAt: at,
-    lastCheckedAt: at,
-    lastTrigger: trigger,
-    events: [],
-    duplicateDeliveries: 0,
-    transitions: [],
-  };
-  deals[opportunityId] = deal;
-  if (context) {
-    deal.name = context.opportunity.Name;
-    deal.accountId = context.opportunity.AccountId;
-    deal.stage = context.opportunity.StageName;
-    deal.accountName = context.account?.Name ?? null;
-  }
-  const reason = `${trigger}: ${evaluation?.headline ?? 'the opportunity does not exist in Salesforce'}`;
-  const last = deal.transitions.at(-1);
-  const changed = deal.evaluation?.headline !== evaluation?.headline;
-  if (!last || last.to !== state || changed) {
-    deal.transitions.push({ at, from: last?.to ?? null, to: state, reason });
-  }
-  deal.state = state;
-  deal.evaluation = evaluation;
-  deal.lastCheckedAt = at;
-  deal.lastTrigger = trigger;
-  return deal;
 }
 
 function staleFields(event: SalesforceEvent, context: DealContext | null): ReceivedEvent['stale'] {
@@ -123,7 +73,7 @@ export async function ingestEvent(event: SalesforceEvent): Promise<IngestResult>
   // Connector calls happen before the state update, never inside it.
   const context = ownWriteBack ? null : await loadContext(opportunityId);
 
-  return updateHandoff((handoff): IngestResult => {
+  const tracked = updateHandoff((handoff): IngestResult | TrackResult => {
     const existing = handoff.deals[opportunityId];
     if (handoff.processedReplayIds.includes(replayId)) {
       return { outcome: 'duplicate', opportunityId, state: existing?.state ?? null };
@@ -142,7 +92,7 @@ export async function ingestEvent(event: SalesforceEvent): Promise<IngestResult>
       existing?.events.push(received);
       return { outcome: 'ignored_write_back', opportunityId, state: existing?.state ?? null };
     }
-    const deal = applyContext(
+    const result = applyContext(
       handoff.deals,
       opportunityId,
       event.opportunity.Name,
@@ -150,10 +100,15 @@ export async function ingestEvent(event: SalesforceEvent): Promise<IngestResult>
       `Event #${replayId} ${event.type.replace('opportunity.', '')}`,
       at,
     );
-    deal.events.push(received);
-    deal.events.sort((a, b) => a.replayId - b.replayId);
-    return { outcome: 'processed', opportunityId, state: deal.state };
+    result.deal.events.push(received);
+    result.deal.events.sort((a, b) => a.replayId - b.replayId);
+    return result;
   });
+
+  if ('outcome' in tracked) return tracked;
+  await followUp(tracked);
+  const state = readHandoff().deals[opportunityId]?.state ?? null;
+  return { outcome: 'processed', opportunityId, state };
 }
 
 /**
@@ -161,13 +116,10 @@ export async function ingestEvent(event: SalesforceEvent): Promise<IngestResult>
  * invoice email, PO required) never publish events, so this is how a fix there
  * is picked up.
  */
-export async function recheckDeal(opportunityId: string): Promise<DealRecord> {
-  const context = await loadContext(opportunityId);
-  const at = now().toISOString();
-  return updateHandoff((handoff) => {
-    const name = handoff.deals[opportunityId]?.name ?? opportunityId;
-    return applyContext(handoff.deals, opportunityId, name, context, 'Re-check', at);
-  });
+export async function recheckDeal(opportunityId: string) {
+  const result = await refreshDeal(opportunityId, 'Re-check');
+  await followUp(result);
+  return readHandoff().deals[opportunityId];
 }
 
 export async function recheckAll(): Promise<void> {

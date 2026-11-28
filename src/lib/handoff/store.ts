@@ -7,10 +7,56 @@ import type { SalesforceEventType } from '@/lib/systems/types';
 import type { Evaluation, Verdict } from './rules';
 
 /**
- * The rules' verdict, or `unknown` when Salesforce doesn't have the deal.
- * Approval and execution add their own states in the next step.
+ * Before approval a deal's state is the rules' verdict (`unknown` when
+ * Salesforce doesn't have it). After finance acts:
+ * - `approved_waiting_po`: finance stalled or started onboarding; the invoice
+ *   goes out when the PO arrives
+ * - `failed`: a step failed while executing; approving again retries
+ * - `done`: everything in the plan was carried out
  */
-export type DealState = Verdict | 'unknown';
+export type DealState = Verdict | 'unknown' | 'approved_waiting_po' | 'failed';
+
+/** Approve (all checks pass), or one of the two missing-PO decisions. */
+export type Decision = 'approve' | 'stall' | 'onboard';
+
+export interface Approval {
+  at: string;
+  by: string;
+  decision: Decision;
+  reason: string | null;
+  /** The deal's billing data when finance decided (decision D10) */
+  fingerprint: string;
+}
+
+export interface StepRecord {
+  key: string;
+  summary: string;
+  status: 'done' | 'failed';
+  at: string;
+  /** What happened, e.g. "Created SUB-601" */
+  result: string;
+  error: string | null;
+}
+
+/** IDs the deal now has in each system: the links between them (D4). */
+export interface Refs {
+  workspaceId?: string;
+  subscriptionId?: string;
+  /** True when this deal created the subscription (not an add-on update) */
+  createdSubscription?: boolean;
+  kleerCustomerNumber?: string;
+  invoiceNumber?: string;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+}
+
+export interface SlackLogEntry {
+  at: string;
+  channel: string;
+  text: string;
+  ok: boolean;
+  error: string | null;
+}
 
 export type EventOutcome = 'processed' | 'ignored_write_back';
 
@@ -42,6 +88,13 @@ export interface DealRecord {
   state: DealState;
   /** The rules' latest result: checks, plan and fingerprint */
   evaluation: Evaluation | null;
+  approval: Approval | null;
+  /** Plan steps carried out, by key. A done step is never run again. */
+  steps: Record<string, StepRecord>;
+  refs: Refs;
+  /** Something finance must look at by hand, e.g. a failed card payment */
+  attention: string | null;
+  slack: { threadTs: string | null; log: SlackLogEntry[] };
   firstSeenAt: string;
   lastCheckedAt: string;
   lastTrigger: string;
@@ -59,8 +112,41 @@ export interface HandoffDb {
 
 const empty = (): HandoffDb => ({ processedReplayIds: [], deals: {} });
 
+export function newDeal(opportunityId: string, name: string, at: string): DealRecord {
+  return {
+    opportunityId,
+    name,
+    accountId: null,
+    accountName: null,
+    stage: null,
+    state: 'unknown',
+    evaluation: null,
+    approval: null,
+    steps: {},
+    refs: {},
+    attention: null,
+    slack: { threadTs: null, log: [] },
+    firstSeenAt: at,
+    lastCheckedAt: at,
+    lastTrigger: '',
+    events: [],
+    duplicateDeliveries: 0,
+    transitions: [],
+  };
+}
+
 export function readHandoff(db: Db = readDb()): HandoffDb {
-  return (db.app.handoff as HandoffDb | undefined) ?? empty();
+  const handoff = (db.app.handoff as HandoffDb | undefined) ?? empty();
+  // Records saved by an earlier version of the app lack the newer fields.
+  for (const [id, deal] of Object.entries(handoff.deals)) {
+    handoff.deals[id] = { ...newDeal(id, deal.name, deal.firstSeenAt), ...deal };
+  }
+  return handoff;
+}
+
+export function transition(deal: DealRecord, to: DealState, reason: string, at: string) {
+  deal.transitions.push({ at, from: deal.transitions.at(-1)?.to ?? null, to, reason });
+  deal.state = to;
 }
 
 /**

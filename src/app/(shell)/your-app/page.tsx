@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Status } from '@/components/data/status';
 import { EmptyState, Page, PageHeader, Section } from '@/components/shell/page';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
   Table,
   TableBody,
@@ -14,12 +15,10 @@ import {
 import { formatDate, formatMoney } from '@/lib/format';
 import { loadHistory } from '@/lib/handoff/history';
 import { type DealRecord, readHandoff } from '@/lib/handoff/store';
-import { recheckEverything } from './actions';
+import { approve, approveAllReady, decidePo, recheckEverything } from './actions';
 import { DealCard } from './deal-card';
 
 export const metadata: Metadata = { title: 'Hand-off' };
-
-const NEXT_STEP = 'Wired up in the next build step';
 
 function byFirstEvent(a: DealRecord, b: DealRecord) {
   return (a.events[0]?.replayId ?? 1e9) - (b.events[0]?.replayId ?? 1e9);
@@ -34,16 +33,58 @@ const PAYMENT_TONE = {
   unknown: 'muted',
 } as const;
 
-export default async function HandoffPage() {
+function ApproveButton({ deal }: { deal: DealRecord }) {
+  const card = deal.evaluation?.billingSystem === 'Stripe';
+  const label =
+    deal.state === 'failed'
+      ? 'Retry'
+      : card
+        ? 'Approve and charge card'
+        : 'Approve and send invoice';
+  return (
+    <form action={approve}>
+      <input type="hidden" name="opportunityId" value={deal.opportunityId} />
+      <Button size="sm" type="submit">
+        {label}
+      </Button>
+    </form>
+  );
+}
+
+function PoDecision({ deal }: { deal: DealRecord }) {
+  return (
+    <form action={decidePo} className="flex flex-wrap items-center gap-2">
+      <input type="hidden" name="opportunityId" value={deal.opportunityId} />
+      <Input
+        name="reason"
+        required
+        placeholder="Reason (required)"
+        className="h-8 w-56"
+        aria-label="Reason for the decision"
+      />
+      <Button size="sm" variant="outline" type="submit" name="decision" value="stall">
+        Stall onboarding
+      </Button>
+      <Button size="sm" type="submit" name="decision" value="onboard">
+        Start onboarding anyway
+      </Button>
+    </form>
+  );
+}
+
+export default async function HandoffPage(props: PageProps<'/your-app'>) {
+  const { ok, error } = await props.searchParams;
   const handoff = readHandoff();
   const deals = Object.values(handoff.deals).sort(byFirstEvent);
   const inState = (...states: DealRecord['state'][]) =>
     deals.filter((d) => states.includes(d.state));
-  const ready = inState('ready');
+  const ready = inState('ready', 'failed');
   const poMissing = inState('po_missing');
+  const waitingPo = inState('approved_waiting_po');
   const blocked = inState('blocked', 'unknown');
   const done = inState('done');
   const withdrawn = inState('withdrawn');
+  const approvable = ready.filter((d) => d.state === 'ready').length;
   const history = await loadHistory(new Set(deals.map((d) => d.opportunityId)));
 
   return (
@@ -60,6 +101,14 @@ export default async function HandoffPage() {
         }
       />
 
+      {ok || error ? (
+        <div
+          className={`rounded-md border p-3 text-sm ${error ? 'border-red-500/40 bg-red-500/10' : 'border-emerald-500/40 bg-emerald-500/10'}`}
+        >
+          {String(error ?? ok)}
+        </div>
+      ) : null}
+
       {deals.length === 0 ? (
         <EmptyState>
           No deals received yet. Send Salesforce's events from{' '}
@@ -74,27 +123,20 @@ export default async function HandoffPage() {
         title="Ready to approve"
         count={ready.length}
         actions={
-          <Button size="sm" disabled title={NEXT_STEP}>
-            Approve all {ready.length}
-          </Button>
+          <form action={approveAllReady}>
+            <Button size="sm" type="submit" disabled={approvable === 0}>
+              Approve all {approvable}
+            </Button>
+          </form>
         }
       >
         <p className="text-muted-foreground text-sm">
           Every check passes. Approving creates the subscription and sends the invoice, or charges
-          the card, exactly as listed.
+          the card, exactly as listed. Approving twice never bills twice.
         </p>
+        {ready.length === 0 ? <EmptyState>Nothing waiting for approval.</EmptyState> : null}
         {ready.map((deal) => (
-          <DealCard
-            key={deal.opportunityId}
-            deal={deal}
-            actions={
-              <Button size="sm" disabled title={NEXT_STEP}>
-                {deal.evaluation?.billingSystem === 'Stripe'
-                  ? 'Approve and charge card'
-                  : 'Approve and send invoice'}
-              </Button>
-            }
-          />
+          <DealCard key={deal.opportunityId} deal={deal} actions={<ApproveButton deal={deal} />} />
         ))}
       </Section>
 
@@ -102,31 +144,25 @@ export default async function HandoffPage() {
         <p className="text-muted-foreground text-sm">
           The only block finance can override. The invoice is ready and held until the PO is on the
           deal. Stall onboarding, or start it on time if that matters more for the customer. Either
-          way the invoice goes out by itself when the PO arrives.
+          way the invoice goes out by itself, once, when the PO arrives.
         </p>
-        {poMissing.length === 0 ? <EmptyState>No deals waiting on a PO.</EmptyState> : null}
+        {poMissing.length === 0 ? (
+          <EmptyState>No deals waiting on a PO decision.</EmptyState>
+        ) : null}
         {poMissing.map((deal) => (
-          <DealCard
-            key={deal.opportunityId}
-            deal={deal}
-            actions={
-              <>
-                <Button size="sm" variant="outline" disabled title={NEXT_STEP}>
-                  Stall onboarding
-                </Button>
-                <Button size="sm" disabled title={NEXT_STEP}>
-                  Start onboarding anyway
-                </Button>
-              </>
-            }
-          />
+          <DealCard key={deal.opportunityId} deal={deal} actions={<PoDecision deal={deal} />} />
         ))}
       </Section>
 
-      <Section title="Approved, waiting on PO" count={0}>
-        <EmptyState>
-          Deals finance has decided on land here. Their invoice goes out when the PO arrives.
-        </EmptyState>
+      <Section title="Approved, waiting on PO" count={waitingPo.length}>
+        {waitingPo.length === 0 ? (
+          <EmptyState>
+            Deals finance has decided on land here. Their invoice goes out when the PO arrives.
+          </EmptyState>
+        ) : null}
+        {waitingPo.map((deal) => (
+          <DealCard key={deal.opportunityId} deal={deal} />
+        ))}
       </Section>
 
       <Section title="Blocked: fix in Salesforce" count={blocked.length}>

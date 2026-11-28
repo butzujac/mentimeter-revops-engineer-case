@@ -33,6 +33,8 @@ export interface DealContext {
   opportunity: OpportunityWithLines;
   account: SalesforceAccount | null;
   owner: SalesforceUser | null;
+  /** The account's Customer Success Manager, when one is named */
+  csm: SalesforceUser | null;
   billingContact: SalesforceContact | null;
   /** The deal a renewal or add-on builds on */
   original: SalesforceOpportunity | null;
@@ -46,6 +48,11 @@ export interface DealContext {
   pricebook: PricebookEntry[];
   products: Product[];
   today: string;
+  /**
+   * Finance already acted on this deal in the app, so the IDs on it are the
+   * app's own work, not a sign that someone set it up by hand.
+   */
+  handledByApp?: boolean;
 }
 
 export type Verdict = 'ready' | 'po_missing' | 'blocked' | 'withdrawn' | 'done';
@@ -131,6 +138,10 @@ export interface Evaluation {
   /** Yearly subscription value added by this deal (no one-offs) */
   arr: Money | null;
   ownerName: string | null;
+  ownerEmail: string | null;
+  csmName: string | null;
+  csmEmail: string | null;
+  billingContactName: string | null;
   /** Changes when any billing-relevant field changes (decision D10) */
   fingerprint: string;
 }
@@ -188,11 +199,17 @@ const VAT_FORMATS: Record<string, RegExp> = {
 const CARD_LIMIT_EUR = 10_000;
 const PAYMENT_TERMS_DAYS = 30;
 const DISCOUNT_APPROVAL_ABOVE = 25;
+/**
+ * Left out of the fingerprint: the app's own write-backs, and the PO. Finance
+ * approves a missing-PO deal knowing the PO comes later, so its arrival must
+ * not count as "the deal changed after approval".
+ */
 const WRITE_BACK_EXCLUDED = new Set([
   'LastModifiedDate',
   'Description',
   'Subscription_ID__c',
   'Invoice_Number__c',
+  'PO_Number__c',
 ]);
 
 // ── Small helpers ──────────────────────────────────────────────
@@ -268,8 +285,6 @@ export function fingerprint(ctx: Pick<DealContext, 'opportunity' | 'account'>): 
     a.PO_Required__c,
     a.CurrencyIsoCode,
     a.BillingCountry,
-    a.Workspace_ID__c,
-    a.Kleer_Customer_Number__c,
   ];
   return hash(JSON.stringify([fields, lines, account]));
 }
@@ -408,6 +423,10 @@ export function evaluate(ctx: DealContext): Evaluation {
     firstPayment: null as Money | null,
     arr: null as Money | null,
     ownerName: ctx.owner?.Name ?? null,
+    ownerEmail: ctx.owner?.Email ?? null,
+    csmName: ctx.csm?.Name ?? null,
+    csmEmail: ctx.csm?.Email ?? null,
+    billingContactName: ctx.billingContact?.Name ?? null,
     fingerprint: fingerprint(ctx),
   };
   const add = (
@@ -432,7 +451,7 @@ export function evaluate(ctx: DealContext): Evaluation {
   const charge = ctx.stripeSubscriptions.find(
     (s) => s.metadata.salesforce_opportunity_id === o.Id && s.status !== 'canceled',
   );
-  if (o.Subscription_ID__c || o.Invoice_Number__c || invoice || charge) {
+  if (!ctx.handledByApp && (o.Subscription_ID__c || o.Invoice_Number__c || invoice || charge)) {
     const refs = [
       o.Subscription_ID__c && `subscription ${o.Subscription_ID__c}`,
       (o.Invoice_Number__c ?? invoice?.invoiceNumber) &&
@@ -700,6 +719,7 @@ export function evaluate(ctx: DealContext): Evaluation {
           (s) =>
             s.workspaceId === workspace.id &&
             s.id !== target?.id &&
+            s.id !== o.Subscription_ID__c &&
             (s.status === 'Active' || s.status === 'Scheduled') &&
             (s.autoRenew || s.endDate >= start),
         )

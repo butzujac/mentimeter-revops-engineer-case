@@ -46,10 +46,12 @@ export async function loadContext(opportunityId: string): Promise<DealContext | 
     salesforce.listPricebook(),
     salesforce.listProducts(),
   ]);
+  const csm = account?.CSM__c ? await salesforce.getUser(account.CSM__c).catch(notFound) : null;
   return {
     opportunity,
     account,
     owner,
+    csm,
     billingContact,
     original,
     workspaces,

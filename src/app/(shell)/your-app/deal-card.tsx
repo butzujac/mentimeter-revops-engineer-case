@@ -139,6 +139,79 @@ function History({ deal }: { deal: DealRecord }) {
   );
 }
 
+const DECISION_TEXT = {
+  approve: 'Approved',
+  stall: 'Onboarding stalled until the PO arrives',
+  onboard: 'Onboarding started before the PO',
+} as const;
+
+function ApprovalBlock({ deal }: { deal: DealRecord }) {
+  const a = deal.approval;
+  if (!a) return null;
+  return (
+    <div className="rounded-md border bg-muted/30 p-2 text-sm">
+      <span className="font-medium">{DECISION_TEXT[a.decision]}</span> by {a.by},{' '}
+      {formatDateTime(a.at)}
+      {a.reason ? <div className="text-muted-foreground">Reason: {a.reason}</div> : null}
+      {deal.state === 'approved_waiting_po' ? (
+        <div className="text-muted-foreground">
+          The invoice is approved. It is created and sent once, automatically, when the PO is on the
+          deal.
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function StepsBlock({ deal }: { deal: DealRecord }) {
+  const steps = Object.values(deal.steps);
+  if (steps.length === 0) return null;
+  return (
+    <div className="text-sm">
+      <div className="pb-1 font-medium text-xs">Carried out</div>
+      <ul className="flex flex-col gap-1">
+        {steps.map((s) => (
+          <li key={s.key} className="flex gap-2">
+            {s.status === 'done' ? (
+              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600" />
+            ) : (
+              <XCircle className="mt-0.5 size-4 shrink-0 text-red-600" />
+            )}
+            <span>
+              {s.result}
+              {s.error ? <span className="text-red-600"> {s.error}</span> : null}
+              <span className="text-muted-foreground text-xs"> · {formatDateTime(s.at)}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function SlackBlock({ deal }: { deal: DealRecord }) {
+  if (deal.slack.log.length === 0) return null;
+  const failed = deal.slack.log.filter((m) => !m.ok).length;
+  return (
+    <details className="text-xs">
+      <summary className="cursor-pointer text-muted-foreground">
+        Slack: {deal.slack.log.length} message{deal.slack.log.length === 1 ? '' : 's'}
+        {failed > 0 ? <span className="text-red-600"> · {failed} failed to send</span> : null}
+      </summary>
+      <ul className="flex flex-col gap-1.5 pt-2">
+        {deal.slack.log.map((m) => (
+          <li key={`${m.at}-${m.channel}-${m.text.slice(0, 20)}`}>
+            <span className="font-medium">{m.channel}</span>{' '}
+            <span className="text-muted-foreground">{formatDateTime(m.at)}</span>
+            {m.ok ? null : <span className="text-red-600"> not sent: {m.error}</span>}
+            <div className="whitespace-pre-wrap text-muted-foreground">{m.text}</div>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export function DealCard({ deal, actions }: { deal: DealRecord; actions?: ReactNode }) {
   const e = deal.evaluation;
   const invoice = e?.plan.find(
@@ -146,7 +219,8 @@ export function DealCard({ deal, actions }: { deal: DealRecord; actions?: ReactN
   );
   const failing = e?.checks.filter((c) => c.status === 'fail') ?? [];
   const passing = e?.checks.filter((c) => c.status !== 'fail') ?? [];
-  const showPlan = e && (e.verdict === 'ready' || e.verdict === 'po_missing');
+  const showPlan =
+    e && (e.verdict === 'ready' || e.verdict === 'po_missing') && deal.state !== 'done';
   return (
     <Card size="sm">
       <CardHeader>
@@ -176,7 +250,14 @@ export function DealCard({ deal, actions }: { deal: DealRecord; actions?: ReactN
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {e ? <p className="text-sm">{e.headline}</p> : null}
+        {deal.attention ? (
+          <div className="flex gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
+            {deal.attention}
+          </div>
+        ) : null}
+        <ApprovalBlock deal={deal} />
+        {e && !deal.approval ? <p className="text-sm">{e.headline}</p> : null}
         {e && failing.length > 0 ? (
           <ul className="flex flex-col gap-2">
             {failing.map((c) => (
@@ -184,7 +265,8 @@ export function DealCard({ deal, actions }: { deal: DealRecord; actions?: ReactN
             ))}
           </ul>
         ) : null}
-        {showPlan && invoice ? <InvoicePreview step={invoice} /> : null}
+        <StepsBlock deal={deal} />
+        {showPlan && invoice && !deal.refs.invoiceNumber ? <InvoicePreview step={invoice} /> : null}
         {showPlan ? (
           <details className="text-sm">
             <summary className="cursor-pointer text-muted-foreground text-xs">
@@ -211,6 +293,7 @@ export function DealCard({ deal, actions }: { deal: DealRecord; actions?: ReactN
             </ul>
           </details>
         ) : null}
+        <SlackBlock deal={deal} />
         <History deal={deal} />
       </CardContent>
     </Card>
@@ -225,6 +308,8 @@ export function StateBadge({ state }: { state: DealRecord['state'] }) {
     withdrawn: 'muted',
     done: 'good',
     unknown: 'bad',
+    approved_waiting_po: 'warn',
+    failed: 'bad',
   } as const;
   return <Status value={state.replace('_', ' ')} tone={tone[state]} />;
 }
