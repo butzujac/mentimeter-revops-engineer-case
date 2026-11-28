@@ -174,7 +174,7 @@ Propose a short plan for this slice only, then wait for me:
 
 If you wanna include a larger part of your agent session, KUDOS! Just add an
 export or a link here, or put the file in the repo. 
-- This is in the repo :)
+- This is in the repo :) - https://github.com/butzujac/mentimeter-revops-engineer-case/blob/main/claude-session.text
 
 Something your tool suggested or built that you changed or threw away, and
 why:
