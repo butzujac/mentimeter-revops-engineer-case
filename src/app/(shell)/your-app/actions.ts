@@ -55,17 +55,17 @@ export async function decidePo(formData: FormData) {
 }
 
 export async function sendReminders(formData: FormData) {
-  const { po, onboarding, notDue, plans } = await runReminders();
+  const { po, blocked, onboarding, notDue, plans } = await runReminders();
   const next = plans
     .filter((p) => !p.due)
-    .map((p) => `${p.name} (${p.kind === 'po' ? 'PO' : 'onboarding'}) on ${p.nextDate}`)
+    .map((p) => `${p.name} (${p.kind}) on ${p.nextDate}`)
     .join(', ');
   done(formData, {
     ok: true,
     message:
       plans.length === 0
-        ? 'Nothing is waiting for a PO or for onboarding'
-        : `Sent ${po} PO reminder${po === 1 ? '' : 's'} (#finance-billing) and ${onboarding} onboarding reminder${onboarding === 1 ? '' : 's'} (#closed-won threads)${notDue ? `; not due yet: ${next}` : ''}`,
+        ? 'Nothing is waiting for a PO, a fix or onboarding'
+        : `Sent ${po} PO, ${blocked} blocked and ${onboarding} onboarding reminder${po + blocked + onboarding === 1 ? '' : 's'}${notDue ? `; not due yet: ${next}` : ''}`,
   });
 }
 

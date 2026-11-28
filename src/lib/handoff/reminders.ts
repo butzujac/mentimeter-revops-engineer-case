@@ -6,7 +6,10 @@
  *
  * - PO reminders (D15, D38): #finance-billing, mentioning the deal owner, for
  *   deals waiting on their PO. Escalated to billing after the start date.
- * - Onboarding reminders (D41): the deal's #closed-won thread, mentioning the
+ * - Blocked reminders (D44): the deal's #closed-won thread, mentioning the
+ *   rep (or #deal-desk), listing what to fix in Salesforce. After the start
+ *   date, #finance-billing hears too.
+ * - Onboarding reminders (D43): the deal's #closed-won thread, mentioning the
  *   CSM, for new customers whose subscription is set up. Onboarding is ours
  *   to do, so nobody chases the customer; the CSM marks it started, or delays
  *   it to a date, which pauses the reminders until then.
@@ -16,7 +19,7 @@ import type { PlanStep } from './rules';
 import { notify } from './slack';
 import { type DealRecord, readHandoff, updateHandoff } from './store';
 
-export type ReminderKind = 'po' | 'onboarding';
+export type ReminderKind = 'po' | 'blocked' | 'onboarding';
 
 export interface ReminderPlan {
   kind: ReminderKind;
@@ -67,7 +70,7 @@ function startDateOf(deal: DealRecord): string | null {
   const invoice = plan.find(
     (s): s is Extract<PlanStep, { type: 'kleer-invoice' }> => s.type === 'kleer-invoice',
   );
-  return invoice?.input.servicePeriod?.start ?? null;
+  return invoice?.input.servicePeriod?.start ?? deal.evaluation?.startDate ?? null;
 }
 
 function plan(
@@ -92,8 +95,11 @@ function plan(
   };
 }
 
+/** The reminder a deal waits on: its PO, or a fix in Salesforce. */
 export function reminderPlan(deal: DealRecord, day = today()): ReminderPlan | null {
-  return awaitsPo(deal) ? plan('po', deal, deal.reminders.lastDate, day) : null;
+  if (awaitsPo(deal)) return plan('po', deal, deal.reminders.lastDate, day);
+  if (deal.state === 'blocked') return plan('blocked', deal, deal.blockedReminders.lastDate, day);
+  return null;
 }
 
 export function onboardingPlan(deal: DealRecord, day = today()): ReminderPlan | null {
@@ -116,13 +122,18 @@ export async function runReminders(day = today()) {
     // Record first, so a second press while Slack answers can't send it twice.
     const count = updateHandoff((handoff) => {
       const deal = handoff.deals[p.opportunityId];
-      const counter = p.kind === 'po' ? deal.reminders : deal.onboarding.reminders;
+      const counter =
+        p.kind === 'po'
+          ? deal.reminders
+          : p.kind === 'blocked'
+            ? deal.blockedReminders
+            : deal.onboarding.reminders;
       counter.count += 1;
       counter.lastDate = day;
       return counter.count;
     });
     await notify(p.opportunityId, {
-      kind: p.kind === 'po' ? 'po_reminder' : 'onboarding_reminder',
+      kind: `${p.kind}_reminder` as const,
       count,
       deadline: p.deadline,
       daysLeft: p.daysLeft,
@@ -131,6 +142,7 @@ export async function runReminders(day = today()) {
   return {
     sent: due.length,
     po: due.filter((p) => p.kind === 'po').length,
+    blocked: due.filter((p) => p.kind === 'blocked').length,
     onboarding: due.filter((p) => p.kind === 'onboarding').length,
     notDue: plans.length - due.length,
     plans,

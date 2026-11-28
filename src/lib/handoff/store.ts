@@ -97,6 +97,8 @@ export interface DealRecord {
   slack: { threadTs: string | null; log: SlackLogEntry[] };
   /** PO reminders sent while the deal waits for its PO (D15, D20) */
   reminders: { count: number; lastDate: string | null };
+  /** Reminders to fix a blocked deal in Salesforce before it starts */
+  blockedReminders: { count: number; lastDate: string | null };
   /**
    * Onboarding is ours to do (the customer gave what we need at signing), so
    * the CSM gets reminders and may delay it; nobody chases the customer.
@@ -140,6 +142,7 @@ export function newDeal(opportunityId: string, name: string, at: string): DealRe
     attention: null,
     slack: { threadTs: null, log: [] },
     reminders: { count: 0, lastDate: null },
+    blockedReminders: { count: 0, lastDate: null },
     onboarding: {
       status: 'pending',
       until: null,

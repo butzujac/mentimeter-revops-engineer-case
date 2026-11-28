@@ -74,7 +74,7 @@ const VIEWS: {
   {
     id: 'blocked',
     label: 'Blocked',
-    hint: 'Wrong or missing data in Salesforce. Each block says who can fix it. The deal is checked again as soon as Salesforce sends the change.',
+    hint: 'Wrong or missing data in Salesforce. Nothing is set up or invoiced until it is fixed there. Each block says who fixes it and where; reminders count down to the contract start, and finance hears if it passes. The deal is checked again as soon as Salesforce sends the change.',
     icon: Ban,
     states: ['blocked', 'unknown'],
   },
@@ -159,7 +159,7 @@ function RemindersButton({ view, count }: { view: View; count: number }) {
         variant="outline"
         type="submit"
         disabled={count === 0}
-        title="PO reminders to #finance-billing, onboarding reminders to the #closed-won threads"
+        title="PO reminders to #finance-billing; fix and onboarding reminders to the deal's #closed-won thread"
       >
         Run reminders ({count})
       </Button>

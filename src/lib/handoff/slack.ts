@@ -34,6 +34,7 @@ export type Notice =
   | { kind: 'payment_failed'; error: string }
   | { kind: 'po_reminder'; count: number; deadline: string; daysLeft: number }
   | { kind: 'now_ready'; fixed: string[] }
+  | { kind: 'blocked_reminder'; count: number; deadline: string; daysLeft: number }
   | { kind: 'onboarding_reminder'; count: number; deadline: string; daysLeft: number }
   | { kind: 'onboarding_started' }
   | { kind: 'onboarding_delayed'; until: string; reason: string };
@@ -224,6 +225,32 @@ function compose(
         ],
         [CLOSED_WON, `🟢 Fixed in Salesforce, thanks ${owner}. Now with finance to approve.`, true],
       ];
+    case 'blocked_reminder': {
+      if (!e) return [];
+      const deskOnly = e.checks.every((c) => c.status !== 'fail' || c.fixBy === 'deal_desk');
+      const who = deskOnly ? '#deal-desk' : owner;
+      const late = notice.daysLeft < 0;
+      const when = late
+        ? `started ${formatDate(notice.deadline)} (${-notice.daysLeft} days ago)`
+        : notice.daysLeft === 0
+          ? 'starts today'
+          : `starts ${formatDate(notice.deadline)} (in ${notice.daysLeft} day${notice.daysLeft === 1 ? '' : 's'})`;
+      const messages: [string, string, boolean][] = [
+        [
+          CLOSED_WON,
+          `🔁 Reminder #${notice.count}: the contract ${when} and the hand-off is still blocked, so nothing is set up or billed. ${who} please fix in Salesforce:\n${failingText(e.checks)}`,
+          true,
+        ],
+      ];
+      if (late) {
+        messages.push([
+          FINANCE,
+          `🚨 ${link(deal)} ${when} and is still blocked in Salesforce: not set up, not billed. ${who} has been reminded ${notice.count} time${notice.count === 1 ? '' : 's'}.`,
+          false,
+        ]);
+      }
+      return messages;
+    }
     case 'onboarding_reminder': {
       const who = csm ?? 'No CSM is named on the account, so finance decides who runs it.';
       if (notice.daysLeft < 0) {

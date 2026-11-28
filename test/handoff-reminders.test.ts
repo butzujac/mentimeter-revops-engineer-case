@@ -24,7 +24,7 @@ const reminders = () =>
 describe('PO reminders', () => {
   it('every other day, daily in the last week, escalated after the start date', async () => {
     await sendEvents();
-    const sentOn = async (day: string) => (await runReminders(day)).sent;
+    const sentOn = async (day: string) => (await runReminders(day)).po;
     expect(await sentOn('2026-11-18')).toBe(1); // 13 days out
     expect(await sentOn('2026-11-18')).toBe(0); // pressed again the same day
     expect(await sentOn('2026-11-19')).toBe(0); // every other day
@@ -163,5 +163,35 @@ describe('onboarding reminders', () => {
     const texts = readHandoff().deals[NORDLYS].slack.log.map((m) => m.text);
     expect(texts.some((t) => t.startsWith('⏳ Onboarding delayed'))).toBe(true);
     expect(texts.some((t) => t.startsWith('🚀 Onboarding started: Kickoff held'))).toBe(true);
+  });
+});
+
+describe('blocked-deal reminders', () => {
+  const ARCADIA = '006Wb0000001CcsAAX'; // starts 1 Dec, malformed VAT number
+  const LUMEN = '006Wb0000000yCnAAQ'; // starts 1 Dec, discount pending: Deal Desk
+  const log = (id: string) => readHandoff().deals[id].slack.log;
+
+  it('remind the rep in the thread until fixed; finance hears after the start date', async () => {
+    await sendEvents();
+    await runReminders('2026-11-20');
+    const [first] = log(ARCADIA).filter((m) => m.text.startsWith('🔁'));
+    expect(first.channel).toBe('#closed-won');
+    expect(first.text).toContain('<@U04NOORHDD>');
+    expect(first.text).toContain('→ fix in Account › VAT_Number__c');
+    expect(log(LUMEN).find((m) => m.text.startsWith('🔁'))?.text).toContain('#deal-desk');
+
+    expect((await runReminders('2026-11-20')).blocked).toBe(0); // throttled
+    await runReminders('2026-12-02');
+    expect(log(ARCADIA).at(-1)).toMatchObject({ channel: '#finance-billing' });
+    expect(log(ARCADIA).at(-1)?.text).toContain('still blocked');
+  });
+
+  it('stop once the deal is fixed', async () => {
+    await sendEvents();
+    await salesforce.updateAccount('001Wb0000000yCnAAQ', { VAT_Number__c: 'FR12345678901' });
+    await sendEvents(21);
+    expect(readHandoff().deals[ARCADIA].state).toBe('ready');
+    const { plans } = await runReminders('2026-11-20');
+    expect(plans.some((p) => p.opportunityId === ARCADIA)).toBe(false);
   });
 });

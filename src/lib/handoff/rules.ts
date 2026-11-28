@@ -170,6 +170,8 @@ export interface Evaluation {
   billingContactName: string | null;
   /** New business, add-on or renewal */
   dealType: string;
+  /** Contract start: the deadline for billing and onboarding */
+  startDate: string | null;
   /** Changes when any billing-relevant field changes (decision D10) */
   fingerprint: string;
 }
@@ -456,6 +458,7 @@ export function evaluate(ctx: DealContext): Evaluation {
     csmEmail: ctx.csm?.Email ?? null,
     billingContactName: ctx.billingContact?.Name ?? null,
     dealType: o.RecordType.DeveloperName,
+    startDate: o.Start_Date__c,
     fingerprint: fingerprint(ctx),
   };
   const add = (

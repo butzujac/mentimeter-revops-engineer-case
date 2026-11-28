@@ -299,9 +299,14 @@ export function DealCard({
         {links ? <p className="text-muted-foreground text-xs">{links}</p> : null}
         {reminder ? (
           <p className="text-xs">
-            <span className="font-medium">PO reminders:</span> {deal.reminders.count} sent
-            {deal.reminders.lastDate ? `, last ${formatDate(deal.reminders.lastDate)}` : ''} · next{' '}
-            {reminder.due ? 'due now' : formatDate(reminder.nextDate)} · contract starts{' '}
+            <span className="font-medium">
+              {reminder.kind === 'blocked' ? 'Fix reminders' : 'PO reminders'}:
+            </span>{' '}
+            {(reminder.kind === 'blocked' ? deal.blockedReminders : deal.reminders).count} sent
+            {(reminder.kind === 'blocked' ? deal.blockedReminders : deal.reminders).lastDate
+              ? `, last ${formatDate((reminder.kind === 'blocked' ? deal.blockedReminders : deal.reminders).lastDate)}`
+              : ''}{' '}
+            · next {reminder.due ? 'due now' : formatDate(reminder.nextDate)} · contract starts{' '}
             {formatDate(reminder.deadline)}
             {reminder.daysLeft < 0 ? (
               <span className="text-red-600"> ({-reminder.daysLeft} days ago, escalated)</span>
