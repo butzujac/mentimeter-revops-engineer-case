@@ -26,10 +26,17 @@ import {
 import { formatDate, formatMoney } from '@/lib/format';
 import { type HistoryDeal, loadHistory } from '@/lib/handoff/history';
 import { checkIntegrity, type IntegrityReport } from '@/lib/handoff/integrity';
-import { reminderPlan } from '@/lib/handoff/reminders';
+import { onboardingPlan, reminderPlan } from '@/lib/handoff/reminders';
 import { type DealRecord, readHandoff } from '@/lib/handoff/store';
 import { cn } from '@/lib/utils';
-import { approve, approveAllReady, decidePo, recheckEverything, sendReminders } from './actions';
+import {
+  approve,
+  approveAllReady,
+  decidePo,
+  onboarding,
+  recheckEverything,
+  sendReminders,
+} from './actions';
 import { DealCard } from './deal-card';
 
 export const metadata: Metadata = { title: 'Hand-off' };
@@ -147,10 +154,55 @@ function RemindersButton({ view, count }: { view: View; count: number }) {
   return (
     <form action={sendReminders}>
       <ViewInput view={view} />
-      <Button size="sm" variant="outline" type="submit" disabled={count === 0}>
-        Run PO reminders
+      <Button
+        size="sm"
+        variant="outline"
+        type="submit"
+        disabled={count === 0}
+        title="PO reminders to #finance-billing, onboarding reminders to the #closed-won threads"
+      >
+        Run reminders ({count})
       </Button>
     </form>
+  );
+}
+
+/** New customer, set up, onboarding not started: the CSM starts or delays it. */
+function OnboardingControls({ deal, view }: { deal: DealRecord; view: View }) {
+  const live =
+    deal.evaluation?.dealType === 'New' &&
+    deal.refs.subscriptionId &&
+    deal.onboarding.status !== 'started' &&
+    (deal.state === 'done' ||
+      (deal.state === 'approved_waiting_po' && deal.approval?.decision === 'onboard'));
+  if (!live) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <form action={onboarding}>
+        <ViewInput view={view} />
+        <input type="hidden" name="opportunityId" value={deal.opportunityId} />
+        <input type="hidden" name="action" value="start" />
+        <Button size="sm" type="submit">
+          Onboarding started
+        </Button>
+      </form>
+      <form action={onboarding} className="flex flex-wrap items-center gap-2">
+        <ViewInput view={view} />
+        <input type="hidden" name="opportunityId" value={deal.opportunityId} />
+        <input type="hidden" name="action" value="delay" />
+        <Input type="date" name="until" required className="h-8 w-36" aria-label="Delay until" />
+        <Input
+          name="reason"
+          required
+          placeholder="Why delay?"
+          className="h-8 w-36"
+          aria-label="Reason for the delay"
+        />
+        <Button size="sm" variant="outline" type="submit">
+          Delay
+        </Button>
+      </form>
+    </div>
   );
 }
 
@@ -264,7 +316,10 @@ export default async function HandoffPage(props: PageProps<'/your-app'>) {
     'ready';
   const current = VIEWS.find((v) => v.id === view) ?? VIEWS[0];
   const shown = inView(view);
-  const reminders = deals.map((d) => reminderPlan(d)).filter((p) => p !== null);
+  const reminders = [
+    ...deals.map((d) => reminderPlan(d)),
+    ...deals.map((d) => onboardingPlan(d)),
+  ].filter((p) => p !== null);
   const approvable = shown.filter((d) => d.state === 'ready').length;
 
   let actions: ReactNode = null;
@@ -277,8 +332,6 @@ export default async function HandoffPage(props: PageProps<'/your-app'>) {
         </Button>
       </form>
     );
-  } else if (view === 'po' || view === 'waiting') {
-    actions = <RemindersButton view={view} count={reminders.length} />;
   }
 
   return (
@@ -287,11 +340,14 @@ export default async function HandoffPage(props: PageProps<'/your-app'>) {
         title="Closed Won hand-off"
         description="Every won deal is checked against finance's billing rules as soon as Salesforce sends it. Finance approves what's ready; anything wrong goes back to whoever can fix it in Salesforce."
         actions={
-          <form action={recheckEverything}>
-            <Button variant="outline" size="sm" type="submit" disabled={deals.length === 0}>
-              Re-check all from Salesforce
-            </Button>
-          </form>
+          <div className="flex flex-wrap gap-2">
+            <RemindersButton view={view} count={reminders.length} />
+            <form action={recheckEverything}>
+              <Button variant="outline" size="sm" type="submit" disabled={deals.length === 0}>
+                Re-check all from Salesforce
+              </Button>
+            </form>
+          </div>
         }
       />
 
@@ -364,12 +420,15 @@ export default async function HandoffPage(props: PageProps<'/your-app'>) {
               key={deal.opportunityId}
               deal={deal}
               reminder={reminderPlan(deal)}
+              onboardingReminder={onboardingPlan(deal)}
               actions={
                 deal.state === 'ready' || deal.state === 'failed' ? (
                   <ApproveButton deal={deal} />
                 ) : deal.state === 'po_missing' ? (
                   <PoDecision deal={deal} />
-                ) : undefined
+                ) : (
+                  <OnboardingControls deal={deal} view={view} />
+                )
               }
             />
           ))}

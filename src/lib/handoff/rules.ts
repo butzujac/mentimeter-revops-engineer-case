@@ -69,7 +69,33 @@ export interface Check {
   kind: CheckKind;
   message: string;
   fixBy: FixBy | null;
+  /** Where in Salesforce a failing check is fixed: Salesforce is the source of truth */
+  where: string | null;
 }
+
+/** The Salesforce field each failing check is fixed in. */
+const FIX_IN: Record<string, string> = {
+  account: 'Opportunity › Account',
+  R1: 'Opportunity › Payment_Method__c',
+  R2: 'Opportunity › Payment_Method__c (set it to Invoice)',
+  'R8-line': 'Opportunity › Products (line items)',
+  'R8-licences': 'Opportunity › Number_of_Licenses__c, or the line item quantity',
+  'R8-price': 'Opportunity › Price_per_License_per_Year__c, or the line item price',
+  'R8-discount': 'Opportunity › Discount__c, or the line item discount',
+  'R8-total': 'Opportunity › Products (line items)',
+  'R8-currency': 'Opportunity › CurrencyIsoCode, or Account › CurrencyIsoCode',
+  P5: 'Opportunity › Number_of_Licenses__c',
+  P3: 'Opportunity › Discount_Approval__c (Deal Desk approves)',
+  dates: 'Opportunity › Start_Date__c and End_Date__c',
+  'R4-name': 'Account › Legal_Entity_Name__c',
+  'R4-email': 'Account › Invoice_Email__c',
+  'R4-vat': 'Account › VAT_Number__c',
+  X2: 'Account › Workspace_ID__c',
+  R6: 'Opportunity › Total_Licenses__c, End_Date__c or Original_Opportunity__c',
+  X3: 'Not in Salesforce: the customer updates their card',
+  'X3-currency': 'Opportunity › CurrencyIsoCode',
+  R3: 'Opportunity › PO_Number__c',
+};
 
 export interface Money {
   amount: number;
@@ -142,6 +168,8 @@ export interface Evaluation {
   csmName: string | null;
   csmEmail: string | null;
   billingContactName: string | null;
+  /** New business, add-on or renewal */
+  dealType: string;
   /** Changes when any billing-relevant field changes (decision D10) */
   fingerprint: string;
 }
@@ -427,6 +455,7 @@ export function evaluate(ctx: DealContext): Evaluation {
     csmName: ctx.csm?.Name ?? null,
     csmEmail: ctx.csm?.Email ?? null,
     billingContactName: ctx.billingContact?.Name ?? null,
+    dealType: o.RecordType.DeveloperName,
     fingerprint: fingerprint(ctx),
   };
   const add = (
@@ -437,7 +466,17 @@ export function evaluate(ctx: DealContext): Evaluation {
     message: string,
     fixBy: FixBy | null = status === 'fail' ? 'deal_owner' : null,
     kind: CheckKind = 'hard',
-  ) => checks.push({ id, rule, label, status, kind, message, fixBy });
+  ) =>
+    checks.push({
+      id,
+      rule,
+      label,
+      status,
+      kind,
+      message,
+      fixBy,
+      where: status === 'fail' ? (FIX_IN[id] ?? null) : null,
+    });
 
   // Withdrawn or already set up: nothing to check.
   if (o.StageName !== 'Closed Won') {

@@ -19,6 +19,11 @@ export interface TrackResult {
   completeAfterPo: boolean;
   /** Finance's decision no longer holds: why */
   droppedApproval: string | null;
+  /**
+   * A blocked or missing-PO deal finance hadn't acted on is now approvable,
+   * and what was fixed. Finance is told, so nothing waits on a page refresh.
+   */
+  nowReady: string[] | null;
 }
 
 function stepsDone(deal: DealRecord): string[] {
@@ -41,7 +46,13 @@ export function applyContext(
   deals[opportunityId] = deal;
   deal.lastCheckedAt = at;
   deal.lastTrigger = trigger;
-  const result: TrackResult = { deal, isNew, completeAfterPo: false, droppedApproval: null };
+  const result: TrackResult = {
+    deal,
+    isNew,
+    completeAfterPo: false,
+    droppedApproval: null,
+    nowReady: null,
+  };
 
   if (context) {
     context.handledByApp = deal.approval !== null;
@@ -101,6 +112,15 @@ export function applyContext(
   }
 
   const state: DealState = evaluation.verdict;
+  if (!isNew && state === 'ready' && (deal.state === 'blocked' || deal.state === 'po_missing')) {
+    const fixed = (previous?.checks ?? [])
+      .filter((c) => c.status === 'fail')
+      .map((c) => {
+        const now = evaluation.checks.find((n) => n.id === c.id);
+        return now ? `${c.label}: ${now.message}` : `${c.label} fixed`;
+      });
+    result.nowReady = fixed;
+  }
   if (deal.state !== state || previous?.headline !== evaluation.headline || isNew) {
     transition(deal, state, `${trigger}: ${evaluation.headline}`, at);
   }

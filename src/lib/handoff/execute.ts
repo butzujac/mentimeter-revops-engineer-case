@@ -470,6 +470,10 @@ export async function followUp(result: TrackResult): Promise<void> {
     });
     return;
   }
+  if (result.nowReady) {
+    await notify(id, { kind: 'now_ready', fixed: result.nowReady });
+    return;
+  }
   if (result.droppedApproval) {
     await notify(id, { kind: 'approval_dropped', reason: result.droppedApproval });
     return;

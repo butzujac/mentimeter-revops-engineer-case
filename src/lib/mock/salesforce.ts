@@ -157,7 +157,27 @@ export function salesforceRoutes() {
     const found = updateDb((db) => {
       const account = db.salesforce.accounts.find((a) => a.Id === c.req.param('id'));
       if (!account) return false;
+      // Changed for the case (see SUBMISSION.md): billing data on the account
+      // (VAT, invoice email, currency) matters to every won deal on it, so a
+      // change publishes `opportunity.updated` for each of them, the way a
+      // Flow or Change Data Capture on Account would in a real org.
+      const changed = Object.keys(fields).filter(
+        (name) => JSON.stringify(account[name] ?? null) !== JSON.stringify(fields[name]),
+      );
       Object.assign(account, fields);
+      if (changed.length === 0) return true;
+      const at = now();
+      for (const opportunity of db.salesforce.opportunities) {
+        if (opportunity.AccountId !== account.Id || opportunity.StageName !== CLOSED_WON) continue;
+        db.salesforce.events.push({
+          replayId: (db.salesforce.events.at(-1)?.replayId ?? 0) + 1,
+          type: 'opportunity.updated',
+          occurredAt: at,
+          opportunityId: opportunity.Id,
+          changedFields: changed.map((name) => `Account.${name}`),
+          opportunity: structuredClone(opportunity),
+        });
+      }
       return true;
     });
     if (!found) {

@@ -38,6 +38,12 @@ export function CheckRow({ check, evaluation }: { check: Check; evaluation: Eval
         {check.status === 'fail' ? (
           <div className="text-xs">
             <span className="font-medium">Fix:</span> {fixer(check, evaluation)}
+            {check.where ? (
+              <>
+                {' '}
+                › <span className="font-mono">{check.where}</span>
+              </>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -229,10 +235,12 @@ export function DealCard({
   deal,
   actions,
   reminder,
+  onboardingReminder,
 }: {
   deal: DealRecord;
   actions?: ReactNode;
   reminder?: ReminderPlan | null;
+  onboardingReminder?: ReminderPlan | null;
 }) {
   const e = deal.evaluation;
   const invoice = e?.plan.find(
@@ -297,6 +305,28 @@ export function DealCard({
             {formatDate(reminder.deadline)}
             {reminder.daysLeft < 0 ? (
               <span className="text-red-600"> ({-reminder.daysLeft} days ago, escalated)</span>
+            ) : null}
+          </p>
+        ) : null}
+        {e?.dealType === 'New' && deal.refs.subscriptionId ? (
+          <p className="text-xs">
+            <span className="font-medium">Onboarding:</span>{' '}
+            {deal.onboarding.status === 'started'
+              ? `started ${formatDateTime(deal.onboarding.at)}`
+              : deal.onboarding.status === 'delayed'
+                ? `delayed to ${formatDate(deal.onboarding.until)} (${deal.onboarding.reason})`
+                : 'not started'}
+            {deal.onboarding.status !== 'started'
+              ? ` · ${deal.onboarding.reminders.count} reminder${deal.onboarding.reminders.count === 1 ? '' : 's'} sent`
+              : ''}
+            {onboardingReminder
+              ? ` · next ${onboardingReminder.due ? 'due now' : formatDate(onboardingReminder.nextDate)}`
+              : ''}
+            {onboardingReminder && onboardingReminder.daysLeft < 0 ? (
+              <span className="text-red-600">
+                {' '}
+                (contract started {-onboardingReminder.daysLeft} days ago)
+              </span>
             ) : null}
           </p>
         ) : null}

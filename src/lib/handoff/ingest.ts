@@ -15,7 +15,12 @@ import { type DealState, type ReceivedEvent, readHandoff, updateHandoff } from '
 import { applyContext, refreshDeal, type TrackResult } from './track';
 
 /** Fields the app writes back to Salesforce. Their echo events are ignored. */
-export const WRITE_BACK_FIELDS = new Set(['Subscription_ID__c', 'Invoice_Number__c']);
+export const WRITE_BACK_FIELDS = new Set([
+  'Subscription_ID__c',
+  'Invoice_Number__c',
+  'Account.Workspace_ID__c',
+  'Account.Kleer_Customer_Number__c',
+]);
 
 /** Billing fields compared between an event's snapshot and Salesforce now. */
 const COMPARED_FIELDS = [

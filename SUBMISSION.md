@@ -24,6 +24,14 @@ the data or the people disagreed, what did you go with and why?
   snapshot) and keeps `IsWon`/`IsClosed` in step with the stage. Delivery is
   still manual through Dev tools, standing in for Salesforce calling the
   webhook. Tests: `test/salesforce-events.test.ts`.
+- **A change to an account publishes `opportunity.updated` for its won
+  deals** (same file). Billing data lives partly on the account (VAT number,
+  invoice email, currency, workspace). Account changes published nothing, so
+  a rep fixing a VAT number in Salesforce never reached the app. Salesforce is
+  the source of truth and reps should be able to fix anything there, so a
+  changed account field now publishes an event per won deal on it, with
+  `changedFields` like `Account.VAT_Number__c`. In a real org this would be a
+  Flow or Change Data Capture on Account.
 
 ## Before it goes live
 

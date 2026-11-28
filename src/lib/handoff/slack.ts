@@ -32,7 +32,11 @@ export type Notice =
   | { kind: 'approval_dropped'; reason: string }
   | { kind: 'failed'; error: string }
   | { kind: 'payment_failed'; error: string }
-  | { kind: 'po_reminder'; count: number; deadline: string; daysLeft: number };
+  | { kind: 'po_reminder'; count: number; deadline: string; daysLeft: number }
+  | { kind: 'now_ready'; fixed: string[] }
+  | { kind: 'onboarding_reminder'; count: number; deadline: string; daysLeft: number }
+  | { kind: 'onboarding_started' }
+  | { kind: 'onboarding_delayed'; until: string; reason: string };
 
 /** Posts one message. Returns the outcome instead of throwing. */
 export async function postSafely(
@@ -83,9 +87,12 @@ const link = (deal: DealRecord) => `<${APP_URL}/deals/${deal.opportunityId}|${de
 function failingText(checks: Check[]): string {
   return checks
     .filter((c) => c.status === 'fail')
-    .map((c) => `• ${c.label}: ${c.message}`)
+    .map((c) => `• ${c.label}: ${c.message}${c.where ? `\n   → fix in ${c.where}` : ''}`)
     .join('\n');
 }
+
+const SOURCE_OF_TRUTH =
+  'Salesforce is the source of truth: once it is right there, the hand-off picks it up by itself and finance is told it can approve.';
 
 function invoiceText(deal: DealRecord): string {
   const e = deal.evaluation;
@@ -139,7 +146,7 @@ function compose(
         return [
           [
             CLOSED_WON,
-            `⛔ Hand-off blocked, nothing is set up or billed yet. ${who} please fix in Salesforce:\n${failingText(e.checks)}\n${link(deal)}`,
+            `⛔ Hand-off blocked, nothing is set up or billed yet. ${who} please fix in Salesforce:\n${failingText(e.checks)}\n${SOURCE_OF_TRUTH} ${link(deal)}`,
             true,
           ],
         ];
@@ -206,6 +213,54 @@ function compose(
           FINANCE,
           `↩️ ${link(deal)} changed in Salesforce after finance decided, so it's back in the queue: ${notice.reason}`,
           false,
+        ],
+      ];
+    case 'now_ready':
+      return [
+        [
+          FINANCE,
+          `🟢 ${link(deal)} is ready to approve${e?.firstPayment ? ` (${e.billingSystem === 'Stripe' ? 'card charge' : 'invoice'} ${formatMoney(e.firstPayment.amount, e.firstPayment.currency)})` : ''}. Fixed in Salesforce:\n${notice.fixed.map((f) => `• ${f}`).join('\n')}`,
+          false,
+        ],
+        [CLOSED_WON, `🟢 Fixed in Salesforce, thanks ${owner}. Now with finance to approve.`, true],
+      ];
+    case 'onboarding_reminder': {
+      const who = csm ?? 'No CSM is named on the account, so finance decides who runs it.';
+      if (notice.daysLeft < 0) {
+        return [
+          [
+            CLOSED_WON,
+            `🧭 Onboarding reminder #${notice.count}: the contract started ${formatDate(notice.deadline)} (${-notice.daysLeft} days ago) and onboarding isn't marked started. ${who} kick it off, or delay it with a date in the hand-off app. ${link(deal)}`,
+            true,
+          ],
+        ];
+      }
+      const when =
+        notice.daysLeft === 0
+          ? 'today'
+          : `in ${notice.daysLeft} day${notice.daysLeft === 1 ? '' : 's'}`;
+      return [
+        [
+          CLOSED_WON,
+          `🧭 Onboarding reminder #${notice.count}: the contract starts ${formatDate(notice.deadline)} (${when}) and ${sub} is set up. ${who} book the kickoff, or delay it with a date in the hand-off app. ${link(deal)}`,
+          true,
+        ],
+      ];
+    }
+    case 'onboarding_started':
+      return [
+        [
+          CLOSED_WON,
+          `🚀 Onboarding started${deal.onboarding.reason ? `: ${deal.onboarding.reason}` : '.'} ${owner}`,
+          true,
+        ],
+      ];
+    case 'onboarding_delayed':
+      return [
+        [
+          CLOSED_WON,
+          `⏳ Onboarding delayed to ${formatDate(notice.until)}: ${notice.reason}. Reminders pause until then. ${owner} ${cs}`,
+          true,
         ],
       ];
     case 'po_reminder': {

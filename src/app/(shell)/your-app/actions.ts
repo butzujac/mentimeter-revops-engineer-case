@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { type ActionResult, approveDeal, decideOnPo } from '@/lib/handoff/execute';
 import { recheckAll, recheckDeal } from '@/lib/handoff/ingest';
-import { runReminders } from '@/lib/handoff/reminders';
+import { runReminders, setOnboarding } from '@/lib/handoff/reminders';
 import { readHandoff } from '@/lib/handoff/store';
 
 /** Back to the section the user was on, with what happened. */
@@ -55,16 +55,24 @@ export async function decidePo(formData: FormData) {
 }
 
 export async function sendReminders(formData: FormData) {
-  const { sent, notDue, plans } = await runReminders();
+  const { po, onboarding, notDue, plans } = await runReminders();
   const next = plans
     .filter((p) => !p.due)
-    .map((p) => `${p.name} on ${p.nextDate}`)
+    .map((p) => `${p.name} (${p.kind === 'po' ? 'PO' : 'onboarding'}) on ${p.nextDate}`)
     .join(', ');
   done(formData, {
     ok: true,
     message:
       plans.length === 0
-        ? 'No deals are waiting for a PO'
-        : `Sent ${sent} PO reminder${sent === 1 ? '' : 's'} to #finance-billing${notDue ? `; ${notDue} not due yet (${next})` : ''}`,
+        ? 'Nothing is waiting for a PO or for onboarding'
+        : `Sent ${po} PO reminder${po === 1 ? '' : 's'} (#finance-billing) and ${onboarding} onboarding reminder${onboarding === 1 ? '' : 's'} (#closed-won threads)${notDue ? `; not due yet: ${next}` : ''}`,
   });
+}
+
+export async function onboarding(formData: FormData) {
+  const id = String(formData.get('opportunityId') ?? '');
+  const action = formData.get('action') === 'delay' ? 'delay' : 'start';
+  const until = String(formData.get('until') ?? '') || null;
+  const reason = String(formData.get('reason') ?? '');
+  done(formData, await setOnboarding(id, action, until, reason), nameOf(id));
 }

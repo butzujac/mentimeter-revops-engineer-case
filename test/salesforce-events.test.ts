@@ -64,3 +64,25 @@ describe('Salesforce events on PATCH', () => {
     expect((await newEvents()).map((e) => e.replayId)).toEqual([22, 23]);
   });
 });
+
+describe('Salesforce events on account PATCH', () => {
+  const ALPENBLICK_ACCOUNT = '001Wb0000000dbXAAG';
+  const ALPENBLICK_DEAL = '006Wb0000000s1cAAN';
+
+  it('publishes updated for each won deal on the account, naming the account fields', async () => {
+    await salesforce.updateAccount(ALPENBLICK_ACCOUNT, { VAT_Number__c: 'DE123456789' });
+    const [event, ...rest] = await newEvents();
+    expect(rest).toHaveLength(0);
+    expect(event).toMatchObject({
+      type: 'opportunity.updated',
+      opportunityId: ALPENBLICK_DEAL,
+      changedFields: ['Account.VAT_Number__c'],
+    });
+  });
+
+  it('publishes nothing when no value changes, or the account has no won deal', async () => {
+    await salesforce.updateAccount(ALPENBLICK_ACCOUNT, { VAT_Number__c: null });
+    await salesforce.updateAccount('001Wb00000018VQAAV', { VAT_Number__c: 'SE1' }); // Lindqvist, open deal
+    expect(await newEvents()).toHaveLength(0);
+  });
+});
