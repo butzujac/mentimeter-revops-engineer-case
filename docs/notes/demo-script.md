@@ -125,8 +125,10 @@ already in the past. Kessler starts 1 Dec.
   - a real database with per-deal locking
   - auth, so "approved by" is a person
 - **One thing the AI got wrong or didn't think of** (pick yours):
-  - It assumed the webhook couldn't receive live changes. In fact the mock
-    never published them, and pressing on it led to the mock change.
+  - It first recommended polling Salesforce for changes. When I pushed on
+    `docs/apis.md`, it turned out the mock didn't publish the events its own
+    docs promise, so fixing the mock (and listening on the webhook) was the
+    better answer.
   - It didn't post anything when a PO arrived on an undecided deal; I caught
     that in testing.
   - Its first plan treated the admin app as the revenue source of truth.
