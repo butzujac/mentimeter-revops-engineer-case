@@ -15,13 +15,14 @@ import {
 } from '@/components/ui/table';
 import { readDb } from '@/lib/db';
 import { formatDateTime } from '@/lib/format';
-import { clearDeliveries, resetEverything, sendEvents } from './actions';
+import { clearDeliveries, resetEverything, runScenario, sendEvents } from './actions';
+import { curlFor, SCENARIOS } from './scenarios';
 
 export const metadata: Metadata = { title: 'Dev tools' };
 
 export default async function DevPage(props: PageProps<'/dev'>) {
   const { tab, reads } = await props.searchParams;
-  const active = tab === 'log' ? 'log' : 'events';
+  const active = tab === 'log' ? 'log' : tab === 'try' ? 'try' : 'events';
   const db = readDb();
   const delivered = new Map(db.deliveries.map((d) => [d.replayId, d]));
   const pending = db.salesforce.events.filter((e) => !delivered.has(e.replayId)).length;
@@ -48,11 +49,68 @@ export default async function DevPage(props: PageProps<'/dev'>) {
             href: '/dev',
             count: db.salesforce.events.length,
           },
+          { id: 'try', label: 'Try a change', href: '/dev?tab=try' },
           { id: 'log', label: 'Request log', href: '/dev?tab=log', count: db.log.length },
         ]}
       />
 
-      {active === 'events' ? (
+      {active === 'try' ? (
+        <Section title="Make a change in Salesforce, the way a rep would">
+          <div className="flex flex-col gap-2 text-muted-foreground text-sm">
+            <p>
+              After <code className="font-mono">npm install</code> and{' '}
+              <code className="font-mono">npm run dev</code>: click <b>Reset all systems</b>, then{' '}
+              <Link href="/dev" className="text-primary hover:underline">
+                Send all 21 to webhook
+              </Link>{' '}
+              so every deal is in{' '}
+              <Link href="/your-app" className="text-primary hover:underline">
+                Your app
+              </Link>
+              . Then make a change below, either by running the <code>curl</code> command in a
+              terminal or with the button, which sends the same PATCH. Salesforce publishes an
+              event; send it from the <b>Salesforce events</b> tab and watch Your app and Slack.
+            </p>
+            <p>
+              The API:{' '}
+              <code className="font-mono">PATCH /api/mock/salesforce/opportunities/:id</code> and{' '}
+              <code className="font-mono">PATCH /api/mock/salesforce/accounts/:id</code> take a flat
+              JSON object of fields and answer 204. A change that alters a value publishes{' '}
+              <code className="font-mono">opportunity.closed_won</code>,{' '}
+              <code className="font-mono">opportunity.updated</code> or{' '}
+              <code className="font-mono">opportunity.reopened</code> (an account change, one per
+              won deal on it). Full reference: <code className="font-mono">docs/apis.md</code>. On
+              Windows PowerShell, use <code className="font-mono">curl.exe</code>, or the button.
+            </p>
+          </div>
+          <div className="flex flex-col gap-3">
+            {SCENARIOS.map((scenario) => (
+              <div key={scenario.id} className="flex flex-col gap-2 rounded-lg border p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="font-medium">{scenario.title}</div>
+                    <div className="text-muted-foreground text-sm">{scenario.why}</div>
+                  </div>
+                  <form action={runScenario}>
+                    <input type="hidden" name="scenario" value={scenario.id} />
+                    <Button size="sm" variant="outline" type="submit">
+                      Run this PATCH
+                    </Button>
+                  </form>
+                </div>
+                <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
+                  {curlFor(scenario)}
+                </pre>
+                <ol className="list-decimal pl-5 text-sm">
+                  {scenario.expect.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ol>
+              </div>
+            ))}
+          </div>
+        </Section>
+      ) : active === 'events' ? (
         <Section
           title="Events Salesforce published this week"
           actions={

@@ -2,7 +2,9 @@
 
 import { revalidatePath } from 'next/cache';
 import { POST as salesforceWebhook } from '@/app/api/webhooks/salesforce/route';
+import { salesforce } from '@/lib/connectors';
 import { readDb, resetDb, updateDb } from '@/lib/db';
+import { SCENARIOS } from './scenarios';
 
 /** Sends Salesforce events to the webhook, oldest first. */
 export async function sendEvents(formData: FormData) {
@@ -49,5 +51,18 @@ export async function clearDeliveries() {
 
 export async function resetEverything() {
   resetDb();
+  revalidatePath('/', 'layout');
+}
+
+/** Makes a scenario's change, the same PATCH as its curl command. */
+export async function runScenario(formData: FormData) {
+  const scenario = SCENARIOS.find((s) => s.id === formData.get('scenario'));
+  if (scenario) {
+    if (scenario.object === 'accounts') {
+      await salesforce.updateAccount(scenario.recordId, scenario.body);
+    } else {
+      await salesforce.updateOpportunity(scenario.recordId, scenario.body);
+    }
+  }
   revalidatePath('/', 'layout');
 }
