@@ -1,18 +1,15 @@
 /**
  * Turns Salesforce events into hand-off state.
  *
- * An event is a trigger, not the data: the app re-reads the opportunity and
- * its account as they are now and evaluates that. Snapshots go stale (Halden's
- * closed_won snapshot says 30 licences, the deal has 35), and re-reading makes
- * duplicates and out-of-order delivery harmless.
+ * An event is a trigger, not the data: the app re-reads the deal from every
+ * system as it is now and runs the rules on that. Snapshots go stale
+ * (Halden's closed_won snapshot says 30 licences, the deal has 35), and
+ * re-reading makes duplicates and out-of-order delivery harmless.
  */
 import { now } from '@/lib/clock';
-import { ConnectorError, salesforce } from '@/lib/connectors';
-import type {
-  SalesforceAccount,
-  SalesforceEvent,
-  SalesforceOpportunity,
-} from '@/lib/systems/types';
+import type { SalesforceEvent } from '@/lib/systems/types';
+import { loadContext } from './context';
+import { type DealContext, evaluate } from './rules';
 import {
   type DealRecord,
   type DealState,
@@ -38,11 +35,6 @@ const COMPARED_FIELDS = [
   'End_Date__c',
 ] as const;
 
-export interface Current {
-  opportunity: SalesforceOpportunity | null;
-  account: SalesforceAccount | null;
-}
-
 export type IngestOutcome = 'processed' | 'duplicate' | 'ignored_write_back';
 
 export interface IngestResult {
@@ -51,42 +43,17 @@ export interface IngestResult {
   state: DealState | null;
 }
 
-const notFound = (error: unknown) => {
-  if (error instanceof ConnectorError && error.status === 404) return null;
-  throw error;
-};
-
-/** The opportunity and its account as Salesforce has them now. */
-export async function loadCurrent(opportunityId: string): Promise<Current> {
-  const opportunity = await salesforce.getOpportunity(opportunityId).catch(notFound);
-  const account = opportunity
-    ? await salesforce.getAccount(opportunity.AccountId).catch(notFound)
-    : null;
-  return { opportunity, account };
-}
-
-function stateOf(current: Current): DealState {
-  if (!current.opportunity) return 'unknown';
-  return current.opportunity.StageName === 'Closed Won' ? 'received' : 'withdrawn';
-}
-
-function stateReason(current: Current, trigger: string): string {
-  const stage = current.opportunity?.StageName;
-  if (!current.opportunity) return `${trigger}: the opportunity does not exist in Salesforce`;
-  if (stage === 'Closed Won') return `${trigger}: Closed Won in Salesforce`;
-  return `${trigger}: Salesforce now says ${stage}`;
-}
-
 /** Records what the app now knows about a deal. Pure: no connector calls. */
-function applyCurrent(
+function applyContext(
   deals: Record<string, DealRecord>,
   opportunityId: string,
   fallbackName: string,
-  current: Current,
+  context: DealContext | null,
   trigger: string,
   at: string,
 ): DealRecord {
-  const state = stateOf(current);
+  const evaluation = context ? evaluate(context) : null;
+  const state: DealState = evaluation?.verdict ?? 'unknown';
   const deal: DealRecord = deals[opportunityId] ?? {
     opportunityId,
     name: fallbackName,
@@ -94,6 +61,7 @@ function applyCurrent(
     accountName: null,
     stage: null,
     state,
+    evaluation: null,
     firstSeenAt: at,
     lastCheckedAt: at,
     lastTrigger: trigger,
@@ -102,29 +70,27 @@ function applyCurrent(
     transitions: [],
   };
   deals[opportunityId] = deal;
-  if (current.opportunity) {
-    deal.name = current.opportunity.Name;
-    deal.accountId = current.opportunity.AccountId;
-    deal.stage = current.opportunity.StageName;
+  if (context) {
+    deal.name = context.opportunity.Name;
+    deal.accountId = context.opportunity.AccountId;
+    deal.stage = context.opportunity.StageName;
+    deal.accountName = context.account?.Name ?? null;
   }
-  if (current.account) deal.accountName = current.account.Name;
-  deal.lastCheckedAt = at;
-  deal.lastTrigger = trigger;
+  const reason = `${trigger}: ${evaluation?.headline ?? 'the opportunity does not exist in Salesforce'}`;
   const last = deal.transitions.at(-1);
-  if (!last || last.to !== state) {
-    deal.transitions.push({
-      at,
-      from: last?.to ?? null,
-      to: state,
-      reason: stateReason(current, trigger),
-    });
+  const changed = deal.evaluation?.headline !== evaluation?.headline;
+  if (!last || last.to !== state || changed) {
+    deal.transitions.push({ at, from: last?.to ?? null, to: state, reason });
   }
   deal.state = state;
+  deal.evaluation = evaluation;
+  deal.lastCheckedAt = at;
+  deal.lastTrigger = trigger;
   return deal;
 }
 
-function staleFields(event: SalesforceEvent, current: Current): ReceivedEvent['stale'] {
-  const opportunity = current.opportunity;
+function staleFields(event: SalesforceEvent, context: DealContext | null): ReceivedEvent['stale'] {
+  const opportunity = context?.opportunity;
   if (!opportunity) return [];
   return COMPARED_FIELDS.filter(
     (field) => JSON.stringify(event.opportunity[field]) !== JSON.stringify(opportunity[field]),
@@ -155,15 +121,12 @@ export async function ingestEvent(event: SalesforceEvent): Promise<IngestResult>
     event.changedFields.every((field) => WRITE_BACK_FIELDS.has(field));
 
   // Connector calls happen before the state update, never inside it.
-  const current = ownWriteBack ? null : await loadCurrent(opportunityId);
+  const context = ownWriteBack ? null : await loadContext(opportunityId);
 
-  return updateHandoff((handoff) => {
+  return updateHandoff((handoff): IngestResult => {
+    const existing = handoff.deals[opportunityId];
     if (handoff.processedReplayIds.includes(replayId)) {
-      return {
-        outcome: 'duplicate',
-        opportunityId,
-        state: handoff.deals[opportunityId]?.state ?? null,
-      };
+      return { outcome: 'duplicate', opportunityId, state: existing?.state ?? null };
     }
     handoff.processedReplayIds.push(replayId);
     const received: ReceivedEvent = {
@@ -173,21 +136,17 @@ export async function ingestEvent(event: SalesforceEvent): Promise<IngestResult>
       receivedAt: at,
       changedFields: event.changedFields,
       outcome: ownWriteBack ? 'ignored_write_back' : 'processed',
-      stale: current ? staleFields(event, current) : [],
+      stale: staleFields(event, context),
     };
-    if (!current) {
-      handoff.deals[opportunityId]?.events.push(received);
-      return {
-        outcome: 'ignored_write_back',
-        opportunityId,
-        state: handoff.deals[opportunityId]?.state ?? null,
-      };
+    if (ownWriteBack) {
+      existing?.events.push(received);
+      return { outcome: 'ignored_write_back', opportunityId, state: existing?.state ?? null };
     }
-    const deal = applyCurrent(
+    const deal = applyContext(
       handoff.deals,
       opportunityId,
       event.opportunity.Name,
-      current,
+      context,
       `Event #${replayId} ${event.type.replace('opportunity.', '')}`,
       at,
     );
@@ -198,16 +157,16 @@ export async function ingestEvent(event: SalesforceEvent): Promise<IngestResult>
 }
 
 /**
- * Re-reads a deal from Salesforce without an event. Account fields (VAT,
+ * Re-reads a deal from every system without an event. Account fields (VAT,
  * invoice email, PO required) never publish events, so this is how a fix there
  * is picked up.
  */
 export async function recheckDeal(opportunityId: string): Promise<DealRecord> {
-  const current = await loadCurrent(opportunityId);
+  const context = await loadContext(opportunityId);
   const at = now().toISOString();
   return updateHandoff((handoff) => {
     const name = handoff.deals[opportunityId]?.name ?? opportunityId;
-    return applyCurrent(handoff.deals, opportunityId, name, current, 'Manual re-check', at);
+    return applyContext(handoff.deals, opportunityId, name, context, 'Re-check', at);
   });
 }
 

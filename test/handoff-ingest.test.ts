@@ -13,6 +13,12 @@ const HALDEN_ADD_ON = '006Wb0000000nuAAAL';
 const POLAR_BEAR = '006Wb0000001EgbAAY';
 const KESSLER = '006Wb0000000lqRAAK';
 
+function countStates(deals: { state: string }[]) {
+  const counts: Record<string, number> = {};
+  for (const d of deals) counts[d.state] = (counts[d.state] ?? 0) + 1;
+  return counts;
+}
+
 async function seededEvents() {
   return (await salesforce.listEvents()).events;
 }
@@ -29,7 +35,7 @@ describe('ingesting this week’s events', () => {
     expect(outcomes.every((o) => o === 'processed')).toBe(true);
     const deals = Object.values(readHandoff().deals);
     expect(deals).toHaveLength(18);
-    expect(deals.filter((d) => d.state === 'received')).toHaveLength(17);
+    expect(countStates(deals)).toEqual({ ready: 8, blocked: 8, po_missing: 1, withdrawn: 1 });
   });
 
   it('marks Polar Bear withdrawn, because it was reopened', async () => {
@@ -72,7 +78,12 @@ describe('ingesting this week’s events', () => {
     const deals = readHandoff().deals;
     expect(deals[POLAR_BEAR].state).toBe('withdrawn');
     expect(deals[HALDEN_ADD_ON].events.map((e) => e.replayId)).toEqual([10, 19]);
-    expect(Object.values(deals).filter((d) => d.state === 'received')).toHaveLength(17);
+    expect(countStates(Object.values(deals))).toEqual({
+      ready: 8,
+      blocked: 8,
+      po_missing: 1,
+      withdrawn: 1,
+    });
   });
 });
 
@@ -90,7 +101,9 @@ describe('live changes', () => {
     await salesforce.updateOpportunity(KESSLER, { PO_Number__c: 'PO-4711' });
     const [event] = (await salesforce.listEvents(21)).events;
     expect((await ingestEvent(event)).outcome).toBe('processed');
-    expect(readHandoff().deals[KESSLER].events.map((e) => e.replayId)).toEqual([9, 22]);
+    const kessler = readHandoff().deals[KESSLER];
+    expect(kessler.events.map((e) => e.replayId)).toEqual([9, 22]);
+    expect(kessler.transitions.map((t) => t.to)).toEqual(['po_missing', 'ready']);
   });
 
   it('picks up a change on re-check, without an event', async () => {
@@ -99,7 +112,7 @@ describe('live changes', () => {
     const deal = await recheckDeal(KESSLER);
     expect(deal.state).toBe('withdrawn');
     expect(deal.transitions.at(-1)?.reason).toBe(
-      'Manual re-check: Salesforce now says Negotiation',
+      'Re-check: Not Closed Won any more: Salesforce says Negotiation',
     );
   });
 

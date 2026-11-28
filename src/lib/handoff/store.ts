@@ -4,9 +4,13 @@
  */
 import { type Db, readDb, updateDb } from '@/lib/db';
 import type { SalesforceEventType } from '@/lib/systems/types';
+import type { Evaluation, Verdict } from './rules';
 
-/** Grows as the flow is built: rules, approval and execution add states. */
-export type DealState = 'received' | 'withdrawn' | 'unknown';
+/**
+ * The rules' verdict, or `unknown` when Salesforce doesn't have the deal.
+ * Approval and execution add their own states in the next step.
+ */
+export type DealState = Verdict | 'unknown';
 
 export type EventOutcome = 'processed' | 'ignored_write_back';
 
@@ -36,6 +40,8 @@ export interface DealRecord {
   /** Stage in Salesforce the last time the app looked */
   stage: string | null;
   state: DealState;
+  /** The rules' latest result: checks, plan and fingerprint */
+  evaluation: Evaluation | null;
   firstSeenAt: string;
   lastCheckedAt: string;
   lastTrigger: string;
