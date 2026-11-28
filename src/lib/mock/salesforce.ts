@@ -4,8 +4,10 @@
  */
 import { type Context, Hono } from 'hono';
 import { readDb, updateDb } from '@/lib/db';
-import type { FieldValue } from '@/lib/systems/types';
+import type { FieldValue, SalesforceEventType } from '@/lib/systems/types';
 import { body, now } from './validate';
+
+const CLOSED_WON = 'Closed Won';
 
 const READ_ONLY = new Set([
   'Id',
@@ -95,9 +97,36 @@ export function salesforceRoutes() {
     const found = updateDb((db) => {
       const opportunity = db.salesforce.opportunities.find((o) => o.Id === c.req.param('id'));
       if (!opportunity) return false;
-      Object.assign(opportunity, fields as Record<string, FieldValue>, {
-        LastModifiedDate: now(),
-      });
+      // Changed for the case (see SUBMISSION.md): publish the events docs/apis.md
+      // describes, so live edits reach subscribers like the seeded ones do.
+      const changedFields = Object.keys(fields).filter(
+        (name) => JSON.stringify(opportunity[name] ?? null) !== JSON.stringify(fields[name]),
+      );
+      if (changedFields.length === 0) return true;
+      const wasWon = opportunity.StageName === CLOSED_WON;
+      const at = now();
+      Object.assign(opportunity, fields as Record<string, FieldValue>, { LastModifiedDate: at });
+      const isWon = opportunity.StageName === CLOSED_WON;
+      opportunity.IsWon = isWon;
+      opportunity.IsClosed = isWon || opportunity.StageName.startsWith('Closed');
+      const type: SalesforceEventType | null =
+        !wasWon && isWon
+          ? 'opportunity.closed_won'
+          : wasWon && !isWon
+            ? 'opportunity.reopened'
+            : wasWon
+              ? 'opportunity.updated'
+              : null;
+      if (type) {
+        db.salesforce.events.push({
+          replayId: (db.salesforce.events.at(-1)?.replayId ?? 0) + 1,
+          type,
+          occurredAt: at,
+          opportunityId: opportunity.Id,
+          changedFields,
+          opportunity: structuredClone(opportunity),
+        });
+      }
       return true;
     });
     if (!found) {

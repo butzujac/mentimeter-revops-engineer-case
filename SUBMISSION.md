@@ -13,6 +13,18 @@ the data or the people disagreed, what did you go with and why?
 
 -
 
+### Changes to the mocks
+
+- **Salesforce now publishes events on PATCH** (`src/lib/mock/salesforce.ts`).
+  The mock only replayed the 21 seeded events. A PATCH to an opportunity (a PO
+  added, a deal moved to Closed Won) published nothing, although
+  `docs/apis.md` says Salesforce publishes `closed_won`, `updated` and
+  `reopened`. Live changes could never reach the webhook. Now a PATCH that
+  changes a value publishes the matching event (with `changedFields` and a
+  snapshot) and keeps `IsWon`/`IsClosed` in step with the stage. Delivery is
+  still manual through Dev tools, standing in for Salesforce calling the
+  webhook. Tests: `test/salesforce-events.test.ts`.
+
 ## Before it goes live
 
 What would you ask the people involved first? Which of your decisions could
